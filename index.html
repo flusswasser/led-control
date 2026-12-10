@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>Multi-Strip LED Controller</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --line: #2a2f3a;
+    --text: #e7e9ee; --muted: #9aa3b2; --accent: #6aa8ff; --ok: #3ecf8e; --warn: #f5b649; --bad: #ff6b6b;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    padding: 10px 14px; background: rgba(15,17,21,.92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 17px; margin: 0 auto 0 0; font-weight: 650; letter-spacing: .2px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 14px; display: grid; gap: 14px; }
+  .grid2 { display: grid; gap: 14px; grid-template-columns: 1fr; }
+  @media (min-width: 900px) { .grid2 { grid-template-columns: 1fr 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }
+  section h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  button, select, input[type=number], input[type=text] {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 9px;
+    padding: 8px 12px; font: inherit; min-height: 38px; }
+  button { cursor: pointer; } button:hover { border-color: #3a4150; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #08121f; font-weight: 600; }
+  button.small { padding: 4px 9px; min-height: 30px; font-size: 13px; }
+  button.on { border-color: var(--ok); color: var(--ok); }
+  button:disabled { opacity: .45; cursor: default; }
+  input[type=number] { width: 84px; }
+  .field select { width: 100%; min-width: 0; }
+  input[type=color] { width: 44px; height: 38px; padding: 2px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel2); }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  label { color: var(--muted); font-size: 13px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .field { display: grid; gap: 4px; min-width: 120px; flex: 1; }
+  .banner { padding: 10px 12px; border-radius: 10px; background: #2b2412; border: 1px solid #5a4a1c; color: #f3d9a0; font-size: 14px; }
+  .banner[hidden] { display: none; }
+  canvas#preview { width: 100%; height: 150px; display: block; border-radius: 10px; background: #08090c; touch-action: none; }
+  .legend { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .strips { display: grid; gap: 10px; }
+  .strip { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: grid; gap: 8px; }
+  .strip .top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .strip .name { font-weight: 600; margin-right: auto; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); flex: none; }
+  .dot.ok { background: var(--ok); } .dot.busy { background: var(--warn); }
+  .tag { font-size: 11px; padding: 2px 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+  .stats { font: 12px ui-monospace, Consolas, monospace; color: var(--muted); }
+  .empty { color: var(--muted); text-align: center; padding: 18px; border: 1px dashed var(--line); border-radius: 10px; }
+  pre#log { max-height: 220px; overflow: auto; margin: 0; font: 12px/1.4 ui-monospace, Consolas, monospace; color: #b8c0cf; background: #0b0d11; border-radius: 8px; padding: 8px; }
+  details summary { cursor: pointer; color: var(--muted); }
+  .paintbar[hidden] { display: none; }
+  .check { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Multi-Strip LED Controller</h1>
+  <button class="primary" id="btnAdd">+ Add strip</button>
+  <button id="btnAddSim" title="Add a fake strip to try things without hardware">+ Simulated</button>
+  <button id="btnAllOn">All on</button>
+  <button id="btnAllOff">All off</button>
+</header>
+
+<main>
+  <div class="banner" id="noBt" hidden>
+    Web Bluetooth isn't available here. Open this page in Chrome or Edge (Android, Windows, macOS, ChromeOS) over
+    <b>https://</b> or <b>http://localhost</b>. Simulated strips still work.
+  </div>
+
+  <section>
+    <h2>Preview — top: pattern across all strips · bottom: what each strip is showing</h2>
+    <canvas id="preview"></canvas>
+    <div class="legend"><span id="legendL"></span><span id="legendRate"></span></div>
+    <div class="row paintbar" id="paintBar" style="margin-top:10px">
+      <label class="check">Brush <input type="color" id="brushColor" value="#ff2a6d"></label>
+      <div class="field" style="max-width:220px"><label>Brush size <span id="brushSizeV"></span></label><input type="range" id="brushSize" min="1" max="40" value="4"></div>
+      <label class="check"><input type="checkbox" id="eraser"> Eraser</label>
+      <button class="small" id="paintFill">Fill</button>
+      <button class="small" id="paintClear">Clear</button>
+      <button class="small" id="paintGradient">Gradient from colours</button>
+    </div>
+  </section>
+
+  <div class="grid2">
+    <section>
+      <h2>Effect</h2>
+      <div class="row">
+        <div class="field"><label>Pattern</label><select id="effect"></select></div>
+        <div class="field"><label>Layout</label>
+          <select id="layoutMode">
+            <option value="combined">Combined: one pattern across all strips</option>
+            <option value="mirror">Copy: every strip shows the full pattern</option>
+          </select></div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label class="check">Colour 1 <input type="color" id="c1" value="#ff2a6d"></label>
+        <label class="check">Colour 2 <input type="color" id="c2" value="#05010a"></label>
+        <label class="check">Colour 3 <input type="color" id="c3" value="#1f6bff"></label>
+        <label class="check"><input type="checkbox" id="reverse"> Reverse</label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <div class="field"><label>Speed <span id="speedV"></span></label><input type="range" id="speed" min="0" max="100" value="45"></div>
+        <div class="field"><label>Size <span id="sizeV"></span></label><input type="range" id="size" min="0" max="100" value="30"></div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <div class="field"><label>Effect brightness <span id="brightV"></span></label><input type="range" id="brightness" min="0" max="100" value="100"></div>
+        <button id="btnRun" class="on">Running</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Built-in modes and hardware settings</h2>
+      <p class="stats" style="margin-top:0">These run on each controller's own chip. Sending one pauses the custom effect so it isn't overwritten.
+        Each strip gets the right packet for its type.</p>
+      <div class="row">
+        <div class="field"><label>Single-colour strips (LEDBLE)</label><select id="bleMode"></select></div>
+        <div class="field" style="max-width:150px"><label>Pixel controllers (1–210, 255 = auto)</label><input type="number" id="dmxMode" min="1" max="255" value="1"></div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <div class="field"><label>Mode speed <span id="modeSpeedV"></span></label><input type="range" id="modeSpeed" min="0" max="100" value="50"></div>
+        <button id="btnSendMode">Send mode to all</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <div class="field"><label>Hardware brightness (all strips) <span id="hwBrightV"></span></label><input type="range" id="hwBright" min="0" max="100" value="100"></div>
+      </div>
+      <details style="margin-top:10px">
+        <summary>Link tuning</summary>
+        <div class="row" style="margin-top:8px">
+          <div class="field"><label>Max writes per second, per strip</label><input type="number" id="maxRate" min="5" max="200" value="80"></div>
+          <div class="field"><label>Ignore colour changes smaller than</label><input type="number" id="threshold" min="0" max="64" value="3"></div>
+          <div class="field"><label>Simulator writes per second</label><input type="number" id="simRate" min="5" max="500" value="60"></div>
+        </div>
+        <p class="stats">Addressable strips update one pixel per write, so long strips lag on fast animations.
+          The link always sends the pixel that is furthest from its target first, so the picture degrades smoothly instead of falling behind.</p>
+      </details>
+    </section>
+  </div>
+
+  <section>
+    <h2>Strips (left to right on the canvas)</h2>
+    <div class="row" style="margin-bottom:10px">
+      <label class="check"><input type="checkbox" id="acceptAll"> Show all Bluetooth devices in the picker</label>
+      <button class="small" id="btnKnown" hidden>Reconnect remembered strips</button>
+    </div>
+    <div class="strips" id="strips"></div>
+  </section>
+
+  <section>
+    <details>
+      <summary>Packet log</summary>
+      <div class="row" style="margin:8px 0">
+        <label class="check"><input type="checkbox" id="logFrames"> Include pixel/colour frames</label>
+        <button class="small" id="logClear">Clear</button>
+      </div>
+      <pre id="log"></pre>
+    </details>
+  </section>
+</main>
+
+<script src="js/protocol.js"></script>
+<script src="js/effects.js"></script>
+<script src="js/transport.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,139 @@
+// Run with:  node web/test/run-tests.js
+'use strict';
+const assert = require('assert');
+const path = require('path');
+const P = require(path.join(__dirname, '../js/protocol.js'));
+const FX = require(path.join(__dirname, '../js/effects.js'));
+const T = require(path.join(__dirname, '../js/transport.js'));
+
+let passed = 0;
+const tests = [];
+const test = (name, fn) => tests.push([name, fn]);
+const hex = (s) => Uint8Array.from(s.split(' ').map((h) => parseInt(h, 16)));
+
+// ---- packets must match the bytes the stock app builds (NetConnectBle, v4.3.7) ----
+test('LEDBLE packets', () => {
+  const b = P.PROFILES.ble;
+  assert.deepStrictEqual(b.on(), hex('7E FF 04 01 00 FF FF 00 EF'));
+  assert.deepStrictEqual(b.off(), hex('7E FF 04 00 00 FF FF 00 EF'));
+  assert.deepStrictEqual(b.color(255, 16, 1), hex('7E FF 05 03 FF 10 01 FF EF'));
+  assert.deepStrictEqual(b.brightness(150), hex('7E FF 01 64 00 FF FF FF EF')); // clamped to 100
+  assert.deepStrictEqual(b.mode(0x88), hex('7E FF 03 88 03 FF FF FF EF'));
+  assert.deepStrictEqual(b.speed(50), hex('7E FF 02 32 00 FF FF FF EF'));
+});
+test('LEDBLE-03 packets', () => {
+  const b = P.PROFILES.ble03;
+  assert.deepStrictEqual(b.brightness(40), hex('7E 01 28 00 FF FF FF FF EF'));
+  assert.deepStrictEqual(b.mode(0x90), hex('7E 03 90 00 FF FF FF FF EF'));
+});
+test('LEDDMX packets', () => {
+  const d = P.PROFILES.dmx, d2 = P.PROFILES.dmx02;
+  assert.deepStrictEqual(d.on(), hex('7B 04 04 01 FF FF FF FF BF'));
+  assert.deepStrictEqual(d.color(1, 2, 3), hex('7B FF 07 01 02 03 00 FF BF'));
+  assert.deepStrictEqual(d.brightness(100), hex('7B FF 01 20 64 00 FF FF BF'));
+  assert.deepStrictEqual(d2.color(1, 2, 3), hex('7B 07 01 02 03 00 FF FF BF'));
+  assert.deepStrictEqual(d2.brightness(55), hex('7B 01 37 00 FF FF FF FF BF'));
+  assert.deepStrictEqual(d2.pixel(300, 9, 8, 7), hex('7C 00 09 08 07 01 2C FF CF'));
+  assert.deepStrictEqual(d2.erase(5), hex('7C 01 00 00 00 00 05 FF CF'));
+});
+test('password packet', () => {
+  const d = new Date(2026, 11, 13, 21, 7); // Sunday 21:07 -> weekday 7
+  assert.deepStrictEqual(P.passwordPacket('A1234567', d), hex('2A 02 A1 23 45 67 F5 07 AF'));
+});
+test('profile detection', () => {
+  assert.strictEqual(P.detectProfile('LEDBLE-01-3A2B'), 'ble');
+  assert.strictEqual(P.detectProfile('LEDBLE-04-0000'), 'ble03');
+  assert.strictEqual(P.detectProfile('LEDDMX-00-1234'), 'dmx');
+  assert.strictEqual(P.detectProfile('LEDDMX-02-1234'), 'dmx02');
+  assert.strictEqual(P.detectProfile(undefined), 'ble');
+});
+
+// ---- layout / sampling ----
+const strip = (profile, span, pixels, extra = {}) => Object.assign({ enabled: true, span, pixels, profileDef: P.PROFILES[profile], gap: 0, reverse: false }, extra);
+
+test('layout spans strips end to end with gaps', () => {
+  const a = strip('ble', 30, 1, { gap: 10 }), b = strip('dmx02', 60, 60), c = strip('ble', 30, 1, { enabled: false });
+  const L = FX.buildLayout([a, b, c]);
+  assert.strictEqual(L.L, 100);
+  assert.deepStrictEqual(L.segs.map((s) => [s.start, s.span]), [[0, 30], [40, 60]]);
+});
+test('a gradient spreads across strips (combined mode)', () => {
+  const a = strip('ble', 10, 1), b = strip('ble', 10, 1), c = strip('dmx02', 20, 4);
+  const L = FX.buildLayout([a, b, c]);
+  const buf = new Float32Array(L.L * 3);
+  FX.renderCanvas('gradient', { c1: '#000000', c2: '#ff0000', c3: '#000000', speed: 0, layoutMode: 'combined' }, 0, L, buf, {});
+  const ca = FX.sampleStrip(buf, L.segs[0], 1), cb = FX.sampleStrip(buf, L.segs[1], 1), cc = FX.sampleStrip(buf, L.segs[2], 1);
+  assert.ok(ca[0] < cb[0], 'second strip is redder than the first');
+  assert.strictEqual(cc.length, 12);
+  assert.ok(cc[0] > cc[9], 'addressable strip fades along its pixels');
+});
+test('reversed addressable strip flips pixel order', () => {
+  const s = strip('dmx02', 10, 10), r = strip('dmx02', 10, 10, { reverse: true });
+  const L1 = FX.buildLayout([s]), L2 = FX.buildLayout([r]);
+  const buf = new Float32Array(30);
+  for (let x = 0; x < 10; x++) buf[x * 3] = x * 20;
+  const a = FX.sampleStrip(buf, L1.segs[0], 1), b = FX.sampleStrip(buf, L2.segs[0], 1);
+  assert.strictEqual(a[0], b[27]);
+  assert.strictEqual(a[27], b[0]);
+});
+test('every effect renders finite values in both layouts', () => {
+  const L = FX.buildLayout([strip('ble', 30, 1), strip('dmx02', 60, 60, { gap: 5 })]);
+  for (const id of Object.keys(FX.EFFECTS)) for (const layoutMode of ['combined', 'mirror']) {
+    const buf = new Float32Array(L.L * 3);
+    const st = {};
+    for (const t of [0, 0.1, 1.7, 9.3]) FX.renderCanvas(id, { c1: '#ff0000', c2: '#00ff00', c3: '#0000ff', speed: 60, size: 40, layoutMode }, t, L, buf, st);
+    assert.ok(buf.every((v) => Number.isFinite(v) && v >= 0 && v <= 255.5), `${id}/${layoutMode}`);
+  }
+});
+
+// ---- transport ----
+test('commands go first and in order, frames coalesce to the latest colour', async () => {
+  const sent = [];
+  const link = new T.StripLink(async (b) => { sent.push(P.toHex(b)); await new Promise((r) => setTimeout(r, 5)); }, { profile: 'ble', minIntervalMs: 0, threshold: 0 });
+  link.start();
+  link.command(P.PROFILES.ble.on());
+  for (let i = 0; i < 50; i++) link.setFrame(Uint8Array.of(i, 0, 0)); // 50 rapid colour changes
+  link.command(P.PROFILES.ble.brightness(30));
+  await new Promise((r) => setTimeout(r, 120));
+  link.stop();
+  assert.strictEqual(sent[0], '7E FF 04 01 00 FF FF 00 EF');
+  assert.strictEqual(sent[1], '7E FF 01 1E 00 FF FF FF EF');
+  assert.strictEqual(sent[sent.length - 1], '7E FF 05 03 31 00 00 FF EF', 'final colour (49) is delivered');
+  assert.ok(sent.length <= 4, 'intermediate colours were coalesced, got ' + sent.length);
+});
+test('addressable link converges and the simulator decodes it', async () => {
+  const sim = new T.SimDevice('dmx02', 8, 1000);
+  const link = new T.StripLink((b) => sim.write(b), { profile: 'dmx02', minIntervalMs: 0, threshold: 0 });
+  link.start();
+  const target = new Uint8Array(24);
+  for (let p = 0; p < 8; p++) target.set([p * 30, 255 - p * 30, p % 2 ? 0 : 100], p * 3);
+  target.set([0, 0, 0], 9); // pixel 3 black -> erase op
+  link.setFrame(target);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepStrictEqual(Array.from(sim.state.pixels), Array.from(target));
+  // change two pixels: only those two should be sent
+  const before = link.stats.writes;
+  target.set([1, 2, 3], 0); target.set([4, 5, 6], 21);
+  link.setFrame(target);
+  await new Promise((r) => setTimeout(r, 100));
+  link.stop();
+  assert.strictEqual(link.stats.writes - before, 2);
+  assert.deepStrictEqual(Array.from(sim.state.pixels), Array.from(target));
+});
+test('failed command is retried, not lost', async () => {
+  let fail = true; const sent = [];
+  const link = new T.StripLink(async (b) => { if (fail) { fail = false; throw new Error('busy'); } sent.push(P.toHex(b)); }, { minIntervalMs: 0 });
+  link.start();
+  link.command(P.PROFILES.ble.off());
+  await new Promise((r) => setTimeout(r, 300));
+  link.stop();
+  assert.deepStrictEqual(sent, ['7E FF 04 00 00 FF FF 00 EF']);
+});
+
+(async () => {
+  for (const [name, fn] of tests) {
+    try { await fn(); passed++; console.log('  ok  ' + name); }
+    catch (e) { console.log('FAIL  ' + name + '\n      ' + e.message); process.exitCode = 1; }
+  }
+  console.log(`\n${passed}/${tests.length} passed`);
+})();
