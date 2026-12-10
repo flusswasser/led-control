@@ -9,7 +9,7 @@
   const S = {
     strips: [],
     fx: { effect: 'rainbow', layoutMode: 'combined', c1: '#ff2a6d', c2: '#05010a', c3: '#1f6bff', speed: 45, size: 30, reverse: false, brightness: 100, running: true },
-    hw: { bleMode: 0x88, dmxMode: 1, modeSpeed: 50, brightness: 100 },
+    hw: { bleMode: 0x88, dmxMode: 1, elkMode: 'm:0', modeSpeed: 50, brightness: 100 },
     link: { maxRate: 80, threshold: 3, simRate: 60 },
     paint: null, // Float32Array(L*3)
     paintL: 0,
@@ -25,7 +25,7 @@
   function save() {
     const data = {
       fx: S.fx, hw: S.hw, link: S.link,
-      strips: S.strips.map((s) => ({ id: s.id, kind: s.kind, name: s.name, profile: s.profile, pixels: s.pixels, span: s.span, gap: s.gap, reverse: s.reverse, enabled: s.enabled, password: s.password, sendPassword: s.sendPassword })),
+      strips: S.strips.map((s) => ({ id: s.id, kind: s.kind, name: s.name, profile: s.profile, pixels: s.pixels, ledCount: s.ledCount, span: s.span, gap: s.gap, reverse: s.reverse, enabled: s.enabled, password: s.password, sendPassword: s.sendPassword })),
       paint: S.paint ? Array.from(S.paint, (v) => Math.round(v)) : null,
     };
     try { localStorage.setItem(STORE_KEY, JSON.stringify(data)); } catch (_) { /* quota or private mode */ }
@@ -86,8 +86,10 @@
 
   function addSim() {
     const n = S.strips.filter((x) => x.kind === 'sim').length + 1;
-    const addressable = n % 2 === 0;
-    const s = makeStrip({ kind: 'sim', id: 'sim-' + Date.now(), name: `Sim ${addressable ? 'LEDDMX-02' : 'LEDBLE'} #${n}`, profile: addressable ? 'dmx02' : 'ble', pixels: 60, span: addressable ? 60 : 30 });
+    const kinds = [['elk', 'MELK-OA10'], ['elk', 'MELK-OB'], ['dmx02', 'LEDDMX-02'], ['ble', 'LEDBLE']];
+    const [profile, label] = kinds[(n - 1) % kinds.length];
+    const addressable = P.PROFILES[profile].addressable;
+    const s = makeStrip({ kind: 'sim', id: 'sim-' + Date.now(), name: `Sim ${label} #${n}`, profile, pixels: 60, span: addressable ? 60 : 30 });
     connectSim(s);
     S.strips.push(s);
     onLayoutChange();
@@ -100,11 +102,23 @@
   async function addBle() {
     if (!navigator.bluetooth) { alert('Web Bluetooth is not available in this browser.'); return; }
     let device;
+    const services = P.SERVICES.map((x) => x.service);
     try {
       device = await navigator.bluetooth.requestDevice($('acceptAll').checked
-        ? { acceptAllDevices: true, optionalServices: [P.SERVICE_UUID] }
-        : { filters: [{ namePrefix: 'LED' }, { namePrefix: 'BED' }, { services: [P.SERVICE_UUID] }], optionalServices: [P.SERVICE_UUID] });
-    } catch (e) { if (e && e.name !== 'NotFoundError') log(null, 'picker: ' + e.message); return; }
+        ? { acceptAllDevices: true, optionalServices: services }
+        : {
+          filters: [{ namePrefix: 'MELK' }, { namePrefix: 'ELK' }, { namePrefix: 'LED' }, { namePrefix: 'BED' },
+            ...services.map((u) => ({ services: [u] }))],
+          optionalServices: services,
+        });
+    } catch (e) {
+      // NotFoundError = picker closed or nothing chosen; anything else is worth showing
+      if (e && e.name !== 'NotFoundError') showMsg('Bluetooth: ' + e.message);
+      else showMsg('No strip chosen. If the list was empty: close Magic Lantern / LED LAMP (a strip connected there stops advertising), ' +
+        'turn on Bluetooth and Location, and allow Chrome "Nearby devices". Or tick "Show all Bluetooth devices".', true);
+      return;
+    }
+    showMsg('');
     let s = S.strips.find((x) => x.kind === 'ble' && x.id === device.id);
     if (!s) {
       const profile = P.detectProfile(device.name);
@@ -127,10 +141,12 @@
     });
     try {
       await s.dev.connect();
+      if (s.dev.family === 'elk' && s.profile !== 'elk') setProfile(s, 'elk');
       afterConnect(s);
     } catch (e) {
       s.status = 'disconnected';
       log(s, 'connect failed: ' + e.message);
+      showMsg(s.name + ': connect failed: ' + e.message);
       renderStrips();
     }
   }
@@ -226,6 +242,11 @@
           <label class="check"><input type="checkbox" data-f="reverse" ${s.reverse ? 'checked' : ''}> Reversed</label>
           <label class="check"><input type="checkbox" data-f="enabled" ${s.enabled ? 'checked' : ''}> In layout</label>
         </div>
+        ${s.profile === 'elk' ? `<div class="row">
+          <div class="field" style="flex:0"><label>LEDs on strip (for built-in effects)</label><input type="number" data-f="ledCount" min="1" max="2048" value="${s.ledCount || 60}"></div>
+          <button class="small" data-a="ledcount">Send LED count</button>
+          <span class="stats">MELK strips take one colour at a time from this app; in the combined pattern each strip is one block.</span>
+        </div>` : ''}
         ${s.kind === 'ble' ? `<div class="row">
           <label class="check"><input type="checkbox" data-f="sendPassword" ${s.sendPassword ? 'checked' : ''}> Send password + clock on connect</label>
           <input type="text" data-f="password" value="${escapeHtml(s.password)}" maxlength="8" style="width:110px" title="8 hex digits, default A1234567">
@@ -243,6 +264,7 @@
         else if (a === 'on') s.link.command(s.profileDef.on());
         else if (a === 'off') s.link.command(s.profileDef.off());
         else if (a === 'remove') removeStrip(s);
+        else if (a === 'ledcount' && s.profileDef.ledCount) { s.link.command(s.profileDef.ledCount(s.ledCount || 60)); log(s, 'LED count ' + (s.ledCount || 60)); }
         else if (a === 'reconnect' && s.dev) connectBle(s, s.dev.device);
         else if (a === 'reconnect') addBle();
       });
@@ -254,6 +276,7 @@
         else if (f === 'pixels') s.pixels = clampInt(v, 1, 1024);
         else if (f === 'span') s.span = clampInt(v, 1, 2000);
         else if (f === 'gap') s.gap = clampInt(v, 0, 2000);
+        else if (f === 'ledCount') s.ledCount = clampInt(v, 1, 2048);
         else if (f === 'password') s.password = String(v).replace(/[^0-9a-f]/gi, '').slice(0, 8).toUpperCase() || 'A1234567';
         else s[f] = v;
         onLayoutChange();
@@ -283,6 +306,10 @@
     const effSel = $('effect');
     effSel.innerHTML = Object.entries(FX.EFFECTS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
     $('bleMode').innerHTML = P.BLE_MODES.map(([v, n]) => `<option value="${v}">${n}</option>`).join('');
+    $('elkMode').innerHTML = P.ELK_MODES.map(([g, list]) => `<optgroup label="${g}">${list.map(([v, n]) => `<option value="m:${v}">${escapeHtml(n)}</option>`).join('')}</optgroup>`).join('') +
+      `<optgroup label="Scenes">${P.ELK_SCENES.map(([v, n]) => `<option value="s:${v}">${escapeHtml(n)}</option>`).join('')}</optgroup>`;
+    $('elkMode').value = S.hw.elkMode;
+    $('elkMode').addEventListener('change', () => { S.hw.elkMode = $('elkMode').value; saveSoon(); });
 
     const fxInputs = ['effect', 'layoutMode', 'c1', 'c2', 'c3', 'speed', 'size', 'brightness'];
     for (const id of fxInputs) {
@@ -313,6 +340,13 @@
     $('btnSendMode').addEventListener('click', () => {
       setRunning(false);
       for (const s of connected()) {
+        if (s.profile === 'elk') {
+          const [kind, num] = S.hw.elkMode.split(':');
+          s.link.command(kind === 's' ? s.profileDef.scene(Number(num)) : s.profileDef.mode(Number(num)));
+          if (kind !== 's') s.link.command(s.profileDef.speed(S.hw.modeSpeed));
+          log(s, `built-in ${kind === 's' ? 'scene' : 'mode'} ${num}`);
+          continue;
+        }
         const isBle = s.profile === 'ble' || s.profile === 'ble03';
         s.link.command(s.profileDef.mode(isBle ? S.hw.bleMode : S.hw.dmxMode));
         s.link.command(s.profileDef.speed(S.hw.modeSpeed));
@@ -373,6 +407,12 @@
   let saveTimer = null;
   function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(save, 400); }
   const connected = () => S.strips.filter((s) => s.status === 'connected');
+  function showMsg(text, hint) {
+    const el = $('btMsg');
+    el.hidden = !text;
+    el.textContent = text || '';
+    el.classList.toggle('hint', !!hint);
+  }
 
   // ---------- preview canvas ----------
   const cv = $('preview');

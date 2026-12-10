@@ -38,6 +38,8 @@
   .field { display: grid; gap: 4px; min-width: 120px; flex: 1; }
   .banner { padding: 10px 12px; border-radius: 10px; background: #2b2412; border: 1px solid #5a4a1c; color: #f3d9a0; font-size: 14px; }
   .banner[hidden] { display: none; }
+  .banner.err { background: #2b1414; border-color: #6b2a2a; color: #ffc9c9; }
+  .banner.hint { background: #14202b; border-color: #2a4a6b; color: #cfe3ff; }
   canvas#preview { width: 100%; height: 150px; display: block; border-radius: 10px; background: #08090c; touch-action: none; }
   .legend { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin-top: 6px; }
   .strips { display: grid; gap: 10px; }
@@ -69,6 +71,7 @@
     Web Bluetooth isn't available here. Open this page in Chrome or Edge (Android, Windows, macOS, ChromeOS) over
     <b>https://</b> or <b>http://localhost</b>. Simulated strips still work.
   </div>
+  <div class="banner err" id="btMsg" hidden></div>
 
   <section>
     <h2>Preview — top: pattern across all strips · bottom: what each strip is showing</h2>
@@ -116,7 +119,10 @@
       <p class="stats" style="margin-top:0">These run on each controller's own chip. Sending one pauses the custom effect so it isn't overwritten.
         Each strip gets the right packet for its type.</p>
       <div class="row">
-        <div class="field"><label>Single-colour strips (LEDBLE)</label><select id="bleMode"></select></div>
+        <div class="field" style="min-width:100%"><label>MELK / ELK strips (Magic Lantern)</label><select id="elkMode"></select></div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <div class="field"><label>LEDBLE strips (LED LAMP)</label><select id="bleMode"></select></div>
         <div class="field" style="max-width:150px"><label>Pixel controllers (1–210, 255 = auto)</label><input type="number" id="dmxMode" min="1" max="255" value="1"></div>
       </div>
       <div class="row" style="margin-top:10px">

@@ -1,6 +1,6 @@
 # Multi-Strip LED Controller (Web Bluetooth)
 
-This is a replacement controller for strips that use the **LED LAMP** app (`com.ledlamp`).
+This is a replacement controller for strips that use the **Magic Lantern** app (`MELK-…` / `ELK-…` names) or the **LED LAMP** app (`LEDBLE-…` / `LEDDMX-…`).
 It connects to several strips at once and treats them as **one long canvas**, so a pattern
 (rainbow, comet, fire, or your own painting) flows from one strip into the next.
 
@@ -24,7 +24,8 @@ iPhone browsers don't support Web Bluetooth. That is the reason to build the nat
 
 ## Use it
 
-1. Click **+ Add strip** and pick a strip (they advertise as `LEDBLE-…`, `LEDDMX-…`, etc.).
+1. Close Magic Lantern / LED LAMP first: a strip that is connected to another app stops showing up.
+   Click **+ Add strip** and pick a strip (they advertise as `MELK-…`, `ELK-…`, `LEDBLE-…`, `LEDDMX-…`).
    Repeat for each strip. Browsers ask once per device.
 2. In **Strips**, put them in left-to-right order (◀ ▶). For each strip, set:
    * **Controller type**: detected from the name, and you can change it.
@@ -41,6 +42,9 @@ Use **+ Simulated** to try everything without hardware.
 
 ## How strips are driven
 
+* **MELK / ELK strips** (Magic Lantern) accept one colour at a time from an app — the protocol has no
+  per-pixel command — so each one is one block of the combined pattern. Their own built-in effects
+  (marquee, running, curtain…) are available under **Built-in modes**.
 * **Single-colour strips** (LEDBLE, LEDDMX-00/01/03) can show only one colour at a time.
   Each one becomes one "pixel" of the combined pattern (the average colour of its slice).
 * **Addressable strips** (LEDDMX-02/04/05/06) are driven pixel by pixel with the controller's

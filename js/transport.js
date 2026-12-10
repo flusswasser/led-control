@@ -144,8 +144,18 @@
     get connected() { return !!(this.device.gatt && this.device.gatt.connected && this.char); }
     async connect() {
       const server = await this.device.gatt.connect();
-      const svc = await server.getPrimaryService(P.SERVICE_UUID);
-      this.char = await svc.getCharacteristic(P.CHAR_UUID);
+      // MELK/ELK strips use FFF0/FFF3, LED LAMP strips FFE0/FFE1: use whichever this strip has
+      let lastErr = null;
+      this.char = null;
+      for (const s of P.SERVICES) {
+        try {
+          const svc = await server.getPrimaryService(s.service);
+          this.char = await svc.getCharacteristic(s.char);
+          this.family = s.family;
+          break;
+        } catch (e) { lastErr = e; }
+      }
+      if (!this.char) throw new Error('no LED control service found on this device (' + (lastErr && lastErr.message) + ')');
       this.noResponse = !!this.char.properties.writeWithoutResponse;
       if (this.char.properties.notify) {
         try {
@@ -191,6 +201,16 @@
       const h = b[0], t = b[8];
       const fill = (r, g, bl) => { for (let i = 0; i < st.pixels.length; i += 3) { st.pixels[i] = r; st.pixels[i + 1] = g; st.pixels[i + 2] = bl; } st.color = [r, g, bl]; st.mode = null; };
       if (h === 0x2a && t === 0xaf) { st.password = Array.from(b.slice(2, 6)); return 'password'; }
+      if (h === 0x7e && t === 0xef && b[1] >= 0x04 && b[1] <= 0x08) { // ELK / MELK
+        if (b[1] === 0x04 && b[2] === 0x04) { st.on = b[3] === 1; return 'power'; }
+        if (b[1] === 0x07 && b[2] === 0x05 && b[3] === 0x03) { fill(b[4], b[5], b[6]); return 'color'; }
+        if (b[1] === 0x04 && b[2] === 0x01) { st.brightness = b[3]; return 'brightness'; }
+        if (b[1] === 0x05 && b[2] === 0x03) { st.mode = b[3]; return 'mode'; }
+        if (b[1] === 0x05 && b[2] === 0x31) { st.mode = 0x100 + b[3]; return 'scene'; }
+        if (b[1] === 0x07 && b[2] === 0x21) { st.ledCount = b[3] | (b[4] << 8); return 'ledcount'; }
+        if (b[1] === 0x04 && b[2] === 0x02) return 'speed';
+        return 'unknown';
+      }
       if (h === 0x7e && t === 0xef) {
         if (b[1] === 0xff && b[2] === 0x04) { st.on = b[3] === 1; return 'power'; }
         if (b[1] === 0xff && b[2] === 0x05 && b[3] === 0x03) { fill(b[4], b[5], b[6]); return 'color'; }

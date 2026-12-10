@@ -36,6 +36,37 @@ test('LEDDMX packets', () => {
   assert.deepStrictEqual(d2.pixel(300, 9, 8, 7), hex('7C 00 09 08 07 01 2C FF CF'));
   assert.deepStrictEqual(d2.erase(5), hex('7C 01 00 00 00 00 05 FF CF'));
 });
+// ---- Magic Lantern / MELK (wl.smartled.rgb 6.11.14, BluetoothLEService) ----
+test('MELK packets', () => {
+  const e = P.PROFILES.elk;
+  assert.deepStrictEqual(e.on(), hex('7E 04 04 01 00 01 FF 00 EF'));
+  assert.deepStrictEqual(e.off(), hex('7E 04 04 00 00 00 FF 00 EF'));
+  assert.deepStrictEqual(e.color(255, 16, 1), hex('7E 07 05 03 FF 10 01 10 EF'));
+  assert.deepStrictEqual(e.brightness(80), hex('7E 04 01 50 FF FF FF 00 EF'));
+  assert.deepStrictEqual(e.mode(212), hex('7E 05 03 D4 06 FF FF 00 EF'));
+  assert.deepStrictEqual(e.speed(50), hex('7E 04 02 32 FF FF FF 00 EF'));
+  assert.deepStrictEqual(e.scene(11), hex('7E 05 31 0B 07 FF FF 01 EF'));
+  assert.deepStrictEqual(e.ledCount(300), hex('7E 07 21 2C 01 00 FF 00 EF'));
+});
+test('MELK detection, services and mode tables', () => {
+  assert.strictEqual(P.detectProfile('MELK-OA10   5F'), 'elk');
+  assert.strictEqual(P.detectProfile('ELK-BLEDOM'), 'elk');
+  assert.deepStrictEqual(P.SERVICES.map((s) => s.char.slice(4, 8)), ['fff3', 'ffe1']);
+  const codes = P.ELK_MODES.flatMap(([, l]) => l.map(([c]) => c));
+  assert.strictEqual(codes.length, 213);
+  assert.ok(codes.every((c) => c >= 0 && c <= 255));
+  assert.strictEqual(P.ELK_SCENES.length, 28);
+});
+test('simulator decodes MELK packets', () => {
+  const st = { on: false, brightness: 0, mode: 5, color: [0, 0, 0], pixels: new Uint8Array(3) };
+  const e = P.PROFILES.elk;
+  T.SimDevice.decode(st, e.on());
+  T.SimDevice.decode(st, e.color(1, 2, 3));
+  T.SimDevice.decode(st, e.brightness(42));
+  assert.deepStrictEqual([st.on, Array.from(st.pixels), st.brightness, st.mode], [true, [1, 2, 3], 42, null]);
+  assert.strictEqual(T.SimDevice.decode(st, e.mode(83)), 'mode');
+  assert.strictEqual(st.mode, 83);
+});
 test('password packet', () => {
   const d = new Date(2026, 11, 13, 21, 7); // Sunday 21:07 -> weekday 7
   assert.deepStrictEqual(P.passwordPacket('A1234567', d), hex('2A 02 A1 23 45 67 F5 07 AF'));
