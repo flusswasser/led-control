@@ -132,6 +132,48 @@ test('commands go first and in order, frames coalesce to the latest colour', asy
   assert.strictEqual(sent[sent.length - 1], '7E FF 05 03 31 00 00 FF EF', 'final colour (49) is delivered');
   assert.ok(sent.length <= 4, 'intermediate colours were coalesced, got ' + sent.length);
 });
+test('a built-in mode is not cancelled by a colour still waiting to be sent', async () => {
+  const sent = [];
+  const link = new T.StripLink(async (b) => { sent.push(P.toHex(b)); await new Promise((r) => setTimeout(r, 5)); }, { profile: 'elk', minIntervalMs: 0, threshold: 0 });
+  link.start();
+  link.setFrame(Uint8Array.of(10, 0, 0));
+  await new Promise((r) => setTimeout(r, 2)); // first colour is in flight
+  link.setFrame(Uint8Array.of(200, 0, 0)); // the next one is pending
+  link.clearFrame(); // what pressing "Send mode to all" does now
+  link.command(P.PROFILES.elk.mode(89));
+  await new Promise((r) => setTimeout(r, 60));
+  link.stop();
+  assert.strictEqual(sent[sent.length - 1], '7E 05 03 59 06 FF FF 00 EF', 'mode is the last thing sent, got ' + sent.join(' | '));
+  assert.ok(!sent.includes('7E 07 05 03 C8 00 00 10 EF'), 'pending colour was dropped');
+});
+test('single-colour strips keep colours vivid and catch a passing comet', () => {
+  const a = strip('elk', 40, 1), b = strip('elk', 40, 1);
+  const L = FX.buildLayout([a, b]);
+  const buf = new Float32Array(L.L * 3);
+  FX.renderCanvas('rainbow', { speed: 0, size: 30, layoutMode: 'combined' }, 0, L, buf, {});
+  const c = FX.sampleStrip(buf, L.segs[0], 1);
+  assert.ok(Math.max(...c) - Math.min(...c) > 200, 'rainbow stays saturated, got ' + Array.from(c));
+  buf.fill(0);
+  buf.set([255, 255, 255], 70 * 3); // a small bright spot near the end of strip 2
+  assert.deepStrictEqual(Array.from(FX.sampleStrip(buf, L.segs[1], 1)), [255, 255, 255]);
+  assert.deepStrictEqual(Array.from(FX.sampleStrip(buf, L.segs[0], 1)), [0, 0, 0]);
+});
+test('royal blue → orange → green → purple → pink transition', () => {
+  const L = FX.buildLayout([strip('elk', 10, 1), strip('elk', 10, 1)]);
+  const buf = new Float32Array(L.L * 3);
+  const at = (t, size) => { FX.renderCanvas('journey', { speed: 50, size, layoutMode: 'combined' }, t, L, buf, {}); return [0, 1].map((i) => Array.from(FX.sampleStrip(buf, L.segs[i], 1))); };
+  const period = 1 / (FX.rateOf(50) * 0.25); // seconds for the full loop
+  const want = [[16, 40, 255], [255, 70, 0], [0, 255, 30], [130, 0, 255], [255, 20, 120]];
+  // Size 0: every strip shows the same colour, stepping through the list in order
+  for (let k = 0; k < 5; k++) {
+    const [s1, s2] = at(period - (k * period) / 5, 0);
+    assert.deepStrictEqual(s1, want[k], 'colour ' + k);
+    assert.deepStrictEqual(s2, want[k]);
+  }
+  // Size > 0: the strips show different colours of the list at the same moment
+  const [s1, s2] = at(0, 60);
+  assert.notDeepStrictEqual(s1, s2);
+});
 test('addressable link converges and the simulator decodes it', async () => {
   const sim = new T.SimDevice('dmx02', 8, 1000);
   const link = new T.StripLink((b) => sim.write(b), { profile: 'dmx02', minIntervalMs: 0, threshold: 0 });

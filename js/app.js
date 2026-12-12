@@ -78,7 +78,7 @@
     if (s.sendPassword && s.kind === 'ble') s.link.command(P.passwordPacket(s.password));
     s.link.command(s.profileDef.on());
     s.link.command(s.profileDef.brightness(S.hw.brightness));
-    s.link.invalidate();
+    if (S.fx.running) s.link.invalidate(); else s.link.clearFrame(); // paused: leave the strip's own effect alone
     s.link.start();
     log(s, `connected (${s.profileDef.label})`);
     renderStrips();
@@ -391,7 +391,9 @@
     S.fx.running = on;
     $('btnRun').textContent = on ? 'Running' : 'Paused (built-in mode)';
     $('btnRun').classList.toggle('on', on);
-    if (on) S.strips.forEach((s) => s.link.invalidate());
+    // pausing must also drop the colour still waiting to be sent: on MELK/ELK strips a late
+    // colour write switches the built-in effect that was just started back to a static colour
+    S.strips.forEach((s) => (on ? s.link.invalidate() : s.link.clearFrame()));
     saveSoon();
   }
 
@@ -527,6 +529,9 @@
           s.frame = FX.sampleStrip(canvasBuf, sg, 1, s.frame);
           s.frame.fill(Math.floor((s.identifyUntil - now) / 300) % 2 ? 255 : 0);
           s.link.setFrame(s.frame);
+        } else if (s.identifyUntil) {
+          s.identifyUntil = 0;
+          s.link.clearFrame();
         }
       }
     }

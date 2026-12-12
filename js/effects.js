@@ -152,8 +152,28 @@
         ctx.fill((u) => ((u < 0.5) === (side === 0) && on ? (u < 0.5 ? ctx.c1 : ctx.c3) : [0, 0, 0]));
       },
     },
+    journey: {
+      label: 'Royal blue → orange → green → purple → pink',
+      // Size 0 = every strip fades through the colours together; higher = the colours
+      // spread along the strips and flow from one strip into the next.
+      render: (ctx) => {
+        const spread = ctx.sizeRaw / 100;
+        ctx.fill((u) => palette(JOURNEY, u * spread - ctx.t * ctx.rate * 0.25 * ctx.dir));
+      },
+    },
     paint: { label: 'Paint (draw on the preview)', render: (ctx) => ctx.fillIndex((x) => ctx.paint(x), ctx.L) },
   };
+
+  // LED-tuned: strips show green-heavy, so orange and pink keep green low
+  const JOURNEY = [[16, 40, 255], [255, 70, 0], [0, 255, 30], [130, 0, 255], [255, 20, 120]];
+  /** Smooth loop through a list of colours; pos 0..1 is one full cycle back to the first colour. */
+  function palette(cols, pos) {
+    const p = fract(pos) * cols.length;
+    const i = Math.floor(p) % cols.length;
+    const f = p - Math.floor(p);
+    const e = f * f * (3 - 2 * f); // ease: each colour holds a moment before blending on
+    return mix(cols[i], cols[(i + 1) % cols.length], e);
+  }
 
   function paintHeat(ctx, heat) {
     const n = heat.length;
@@ -218,10 +238,16 @@
     if (!out || out.length !== n * 3) out = new Uint8Array(n * 3);
     const k = Math.max(0, Math.min(1, brightness));
     if (n === 1) {
-      // whole-strip colour: average the slice (so a gradient's midpoint becomes the strip colour)
-      let r = 0, g = 0, b = 0;
-      for (let x = seg.start; x < seg.start + seg.span; x++) { r += buf[x * 3]; g += buf[x * 3 + 1]; b += buf[x * 3 + 2]; }
-      out[0] = Math.round((r / seg.span) * k); out[1] = Math.round((g / seg.span) * k); out[2] = Math.round((b / seg.span) * k);
+      // whole-strip colour: take the brightest pixel of the slice, preferring the middle when
+      // they are about equal. Averaging washed a rainbow out to white and hid a comet or scanner.
+      const mid = seg.start + (seg.span - 1) / 2;
+      let best = seg.start, bestScore = -Infinity;
+      for (let x = seg.start; x < seg.start + seg.span; x++) {
+        const luma = 0.3 * buf[x * 3] + 0.59 * buf[x * 3 + 1] + 0.11 * buf[x * 3 + 2];
+        const score = luma - (12 * Math.abs(x - mid)) / Math.max(1, seg.span);
+        if (score > bestScore) { bestScore = score; best = x; }
+      }
+      for (let c = 0; c < 3; c++) out[c] = Math.round(buf[best * 3 + c] * k);
       return out;
     }
     for (let p = 0; p < n; p++) {

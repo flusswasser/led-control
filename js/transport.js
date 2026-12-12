@@ -31,6 +31,9 @@
 
     setProfile(p) { this.profile = p; this.sent = null; this._kick(); }
     command(bytes) { this.cmds.push(bytes); this._kick(); }
+    /** Stop streaming frames (e.g. a built-in mode is running): drop any colour not yet sent,
+     *  so it can't land after a mode command and cancel it. */
+    clearFrame() { this.desired = null; this.sent = null; this._fresh = false; }
     /** Forget what we think the strip shows, so the next frame is re-sent in full. */
     invalidate() { this.sent = null; this._kick(); }
 
