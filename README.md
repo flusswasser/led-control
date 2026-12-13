@@ -34,8 +34,12 @@ iPhone browsers don't support Web Bluetooth. That is the reason to build the nat
    * **Gap after**: dark space between strips.
    * **Reversed**: for a strip mounted backwards.
 3. Choose a pattern. **Combined** spreads one pattern across all strips. **Copy** gives every strip the full pattern.
-4. **Paint** lets you draw directly on the preview bar.
-5. **Built-in modes** sends each controller its own on-chip effect, with the right packet for its type.
+4. **Paint** lets you draw directly on the preview bar, and **Save as pattern** turns a painting into a reusable pattern.
+5. **Custom patterns** lets you build multi-colour patterns (smooth flow, step/jump, breathing wave, comet/chase, twinkle, strobe, static gradient, or saved paintings):
+   * **+ Add as new pattern** adds a new entry to the pattern list without touching any existing patterns.
+   * **Overwrite target** replaces any existing pattern (built-in or custom) in-place; overwritten built-in patterns keep a **Restore default** button.
+   * **Export / Import JSON** saves and restores your custom and overwritten patterns.
+6. **Built-in modes** sends each controller its own on-chip effect, with the right packet for its type. (Controller chips store built-in modes in firmware and have no BLE command to rewrite them, so custom patterns and overrides are streamed live by this controller.)
 
 The bottom row of the preview shows what each strip is actually displaying.
 Use **+ Simulated** to try everything without hardware.

@@ -220,6 +220,183 @@ test('failed command is retried, not lost', async () => {
   assert.deepStrictEqual(sent, ['7E FF 04 00 00 FF FF 00 EF']);
 });
 
+// ---- fixes & custom patterns ----
+test('protocol clamps pixel indices and led counts', () => {
+  const e = P.PROFILES.elk, d2 = P.PROFILES.dmx02;
+  assert.deepStrictEqual(e.ledCount(9999), hex('7E 07 21 00 08 00 FF 00 EF')); // clamped to 2048 (0x0800)
+  assert.deepStrictEqual(e.ledCount(-5), hex('7E 07 21 01 00 00 FF 00 EF'));   // clamped to 1
+  assert.deepStrictEqual(d2.pixel(-3, 1, 2, 3), hex('7C 00 01 02 03 00 00 FF CF'));
+  assert.deepStrictEqual(d2.pixel(70000, 1, 2, 3), hex('7C 00 01 02 03 FF FF FF CF'));
+});
+test('StripLink stop/start never overlaps concurrent writes', async () => {
+  let inFlight = 0, maxInFlight = 0;
+  const link = new T.StripLink(async () => {
+    inFlight++;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((r) => setTimeout(r, 20));
+    inFlight--;
+  }, { minIntervalMs: 0 });
+  link.start();
+  link.command(P.PROFILES.ble.on());
+  await new Promise((r) => setTimeout(r, 5));
+  link.stop();
+  link.start();
+  link.command(P.PROFILES.ble.off());
+  await new Promise((r) => setTimeout(r, 60));
+  link.stop();
+  assert.strictEqual(maxInFlight, 1);
+});
+test('StripLink drops permanently failing command after maxCmdRetries', async () => {
+  const sent = [];
+  let attempts = 0;
+  const link = new T.StripLink(async (b) => {
+    const h = P.toHex(b);
+    if (h === '7E FF 04 01 00 FF FF 00 EF') { attempts++; throw new Error('bad'); }
+    sent.push(h);
+  }, { minIntervalMs: 0, maxCmdRetries: 2 });
+  link.start();
+  link.command(P.PROFILES.ble.on());
+  link.command(P.PROFILES.ble.off());
+  await new Promise((r) => setTimeout(r, 400));
+  link.stop();
+  assert.strictEqual(attempts, 2);
+  assert.deepStrictEqual(sent, ['7E FF 04 00 00 FF FF 00 EF']);
+});
+test('StripLink currentRate decays to 0 after idle window', async () => {
+  const link = new T.StripLink(async () => {}, { minIntervalMs: 0 });
+  link.stats.rate = 42;
+  link.stats.windowWrites = 0;
+  link.stats.windowStart = performance.now() - 2000;
+  assert.strictEqual(link.currentRate(), 0);
+});
+test('SimDevice decodes DMX speed vs unknown 7B frames', () => {
+  const st = { on: true, brightness: 100, mode: null, color: [0, 0, 0], pixels: new Uint8Array(3) };
+  assert.strictEqual(T.SimDevice.decode(st, P.PROFILES.dmx.speed(50)), 'speed');
+  assert.strictEqual(T.SimDevice.decode(st, P.PROFILES.dmx02.speed(50)), 'speed');
+  assert.strictEqual(T.SimDevice.decode(st, hex('7B FF 09 00 00 00 00 00 BF')), 'unknown');
+});
+test('fire effect works in mirror mode and recovers if time steps backward', () => {
+  const L = FX.buildLayout([strip('dmx02', 20, 20, { gap: 10 }), strip('dmx02', 20, 20)]);
+  const buf = new Float32Array(L.L * 3);
+  const st = {};
+  FX.renderCanvas('fire', { speed: 70, size: 60, layoutMode: 'mirror', reverse: true }, 1.0, L, buf, st);
+  FX.renderCanvas('fire', { speed: 70, size: 60, layoutMode: 'mirror', reverse: true }, 1.5, L, buf, st);
+  // gap pixels 20..29 must stay 0 in mirror mode
+  for (let x = 20; x < 30; x++) {
+    assert.deepStrictEqual([buf[x * 3], buf[x * 3 + 1], buf[x * 3 + 2]], [0, 0, 0]);
+  }
+  const secondStripSum = buf.slice(30 * 3).reduce((a, b) => a + b, 0);
+  assert.ok(secondStripSum > 0, 'second strip in mirror mode renders fire');
+  FX.renderCanvas('fire', { speed: 70, size: 60, layoutMode: 'mirror' }, 0.1, L, buf, st);
+  assert.ok(st.last <= 0.1 + 1e-6, 'st.last resets on backward time');
+});
+test('mirror mode zeroes gap pixels after switching from combined mode', () => {
+  const L = FX.buildLayout([strip('ble', 10, 1, { gap: 5 }), strip('ble', 10, 1)]);
+  const buf = new Float32Array(L.L * 3);
+  FX.renderCanvas('solid', { c1: '#ffffff', layoutMode: 'combined' }, 0, L, buf, {});
+  assert.strictEqual(buf[12 * 3], 255);
+  FX.renderCanvas('solid', { c1: '#ffffff', layoutMode: 'mirror' }, 0, L, buf, {});
+  for (let x = 10; x < 15; x++) assert.strictEqual(buf[x * 3], 0);
+});
+test('sampleStrip clamps out-of-range values without Uint8 wraparound', () => {
+  const s = strip('dmx02', 4, 4);
+  const L = FX.buildLayout([s]);
+  const buf = new Float32Array([-20, 300, 128, -5, 400, 0, 0, 0, 0, 260, -1, 255]);
+  const out = FX.sampleStrip(buf, L.segs[0], 1);
+  assert.strictEqual(out[0], 0);
+  assert.strictEqual(out[1], 255);
+  assert.strictEqual(out[9], 255);
+  assert.strictEqual(out[10], 0);
+});
+test('custom patterns never replace Paint or accept unsafe ids', () => {
+  FX.loadCustomPatterns([
+    { id: 'paint', name: 'x', style: 'smooth', colors: ['#ff0000'] },
+    { id: '__proto__', name: 'x', style: 'smooth', colors: ['#ff0000'] },
+    { id: 'toString', name: 'x', style: 'smooth', colors: ['#ff0000'] },
+    { id: 'custom_ok', name: 'y'.repeat(200), style: 'smooth', colors: ['#00ff00'] },
+  ]);
+  assert.strictEqual(FX.EFFECTS.paint, FX.BUILTIN_EFFECTS.paint, 'Paint tool untouched');
+  assert.strictEqual(Object.getPrototypeOf(FX.EFFECTS), Object.prototype);
+  assert.deepStrictEqual(FX.listCustomPatterns().map((p) => p.id), ['custom_ok']);
+  assert.strictEqual(FX.getCustomPattern('custom_ok').name.length, 60);
+  assert.strictEqual(FX.canOverwrite('paint'), false);
+  assert.throws(() => FX.overwritePattern('paint', { colors: ['#ff0000'] }));
+  assert.strictEqual(FX.canOverwrite('rainbow'), true);
+  FX.loadCustomPatterns([]);
+});
+test('custom patterns: add without overwriting, overwrite with restore, and round-trip', () => {
+  try {
+    FX.loadCustomPatterns([]);
+    const a = FX.addCustomPattern({ name: 'Sunset Glow', style: 'smooth', colors: ['#ff3300', '#9900ff'], bg: '#000000' });
+    const b = FX.addCustomPattern({ name: 'Sunset Glow', style: 'step', colors: ['#00ff00', '#0000ff'], bg: '#000000' });
+    assert.notStrictEqual(a.id, b.id, 'duplicate names get distinct IDs');
+    assert.ok(FX.isCustom(a.id) && !FX.isBuiltin(a.id));
+    assert.strictEqual(FX.EFFECTS[a.id].label, 'Sunset Glow');
+
+    // Overwrite built-in 'rainbow' in place, verify sparse sampling & colours change, then restore
+    const origLabel = FX.EFFECTS.rainbow.label;
+    assert.strictEqual(FX.sampleModeOf('rainbow'), 'centre');
+    FX.overwritePattern('rainbow', { name: 'Custom Sparkle', style: 'twinkle', colors: ['#112233'], bg: '#000000' });
+    assert.ok(FX.isOverridden('rainbow'));
+    assert.strictEqual(FX.EFFECTS.rainbow.label, 'Custom Sparkle');
+    assert.strictEqual(FX.sampleModeOf('rainbow'), 'peak');
+
+    // Round-trip save/load
+    const saved = FX.listCustomPatterns();
+    FX.loadCustomPatterns([]);
+    assert.strictEqual(FX.EFFECTS.rainbow.label, origLabel);
+    assert.strictEqual(FX.EFFECTS[a.id], undefined);
+    FX.loadCustomPatterns(saved);
+    assert.strictEqual(FX.EFFECTS.rainbow.label, 'Custom Sparkle');
+    assert.strictEqual(FX.EFFECTS[a.id].label, 'Sunset Glow');
+
+    // Overwrite existing custom pattern in-place without duplicating
+    const beforeCount = FX.listCustomPatterns().length;
+    FX.overwritePattern(a.id, { name: 'Sunset V2', style: 'static', colors: ['#123456'], bg: '#000000' });
+    assert.strictEqual(FX.listCustomPatterns().length, beforeCount);
+    assert.strictEqual(FX.EFFECTS[a.id].label, 'Sunset V2');
+
+    // Restore built-in and delete custom
+    assert.strictEqual(FX.removeCustomPattern('rainbow'), 'restored');
+    assert.ok(!FX.isOverridden('rainbow'));
+    assert.strictEqual(FX.EFFECTS.rainbow.label, origLabel);
+    assert.strictEqual(FX.sampleModeOf('rainbow'), 'centre');
+    assert.strictEqual(FX.removeCustomPattern(a.id), 'deleted');
+    assert.strictEqual(FX.EFFECTS[a.id], undefined);
+  } finally {
+    FX.loadCustomPatterns([]);
+  }
+});
+test('every custom pattern style renders finite values and smooth style has no jumps', () => {
+  try {
+    FX.loadCustomPatterns([]);
+    const L = FX.buildLayout([strip('elk', 30, 1), strip('elk', 30, 1), strip('dmx02', 40, 40, { gap: 5 })]);
+    for (const style of Object.keys(FX.CUSTOM_STYLES)) {
+      const p = FX.addCustomPattern({ name: 'Test ' + style, style, colors: ['#ff0044', '#00ff88', '#2244ff'], bg: '#050505' });
+      for (const layoutMode of ['combined', 'mirror']) {
+        const buf = new Float32Array(L.L * 3);
+        const st = {};
+        for (const t of [0, 0.25, 1.5, 4.2]) FX.renderCanvas(p.id, { speed: 55, size: 35, layoutMode }, t, L, buf, st);
+        assert.ok(buf.every((v) => Number.isFinite(v) && v >= 0 && v <= 255.5), `${style}/${layoutMode}`);
+      }
+      if (style === 'smooth') {
+        const L1 = FX.buildLayout([strip('elk', 30, 1), strip('elk', 30, 1)]);
+        const buf = new Float32Array(L1.L * 3);
+        let prev = null, worst = 0;
+        for (let f = 0; f < 60 * 10; f++) {
+          FX.renderCanvas(p.id, { speed: 45, size: 40, layoutMode: 'combined' }, f / 60, L1, buf, {});
+          const c = L1.segs.map((sg) => Array.from(FX.sampleStrip(buf, sg, 1, null, FX.sampleModeOf(p.id))));
+          if (prev) c.forEach((x, i) => x.forEach((v, k) => { worst = Math.max(worst, Math.abs(v - prev[i][k])); }));
+          prev = c;
+        }
+        assert.ok(worst <= 12, `smooth custom jumped by ${worst}`);
+      }
+    }
+  } finally {
+    FX.loadCustomPatterns([]);
+  }
+});
+
 (async () => {
   for (const [name, fn] of tests) {
     try { await fn(); passed++; console.log('  ok  ' + name); }

@@ -54,7 +54,10 @@
       speed: (s) => pkt([0x7e, 0x04, 0x02, pct(s), 0xff, 0xff, 0xff, 0x00, 0xef]),
       scene: (n) => pkt([0x7e, 0x05, 0x31, n, 0x07, 0xff, 0xff, 0x01, 0xef]),
       // number of LEDs on an addressable ("symphony") strip, used by the on-chip effects
-      ledCount: (n) => pkt([0x7e, 0x07, 0x21, n & 0xff, (n >> 8) & 0xff, 0x00, 0xff, 0x00, 0xef]),
+      ledCount: (n) => {
+        const c = clamp(n, 1, 2048);
+        return pkt([0x7e, 0x07, 0x21, c & 0xff, (c >> 8) & 0xff, 0x00, 0xff, 0x00, 0xef]);
+      },
     },
     // LEDBLE-00/01/02, LEDCAR-00, LEDSTAGE, LEDLIGHT
     ble: {
@@ -99,9 +102,18 @@
       brightness: (p) => pkt([0x7b, 0x01, pct(p), 0x00, 0xff, 0xff, 0xff, 0xff, 0xbf]),
       mode: (m) => pkt([0x7b, 0x03, m, 0xff, 0xff, 0xff, 0xff, 0xff, 0xbf]),
       speed: (s) => pkt([0x7b, 0x02, pct(s), 0x00, 0xff, 0xff, 0xff, 0xff, 0xbf]),
-      pixel: (i, r, g, b) => pkt([0x7c, 0x00, r, g, b, (i >> 8) & 0xff, i & 0xff, 0xff, 0xcf]),
-      erase: (i) => pkt([0x7c, 0x01, 0, 0, 0, (i >> 8) & 0xff, i & 0xff, 0xff, 0xcf]),
-      clear: (n) => pkt([0x7c, 0x02, 0, 0, 0, (n >> 8) & 0xff, n & 0xff, 0xff, 0xcf]),
+      pixel: (i, r, g, b) => {
+        const idx = clamp(i, 0, 65535);
+        return pkt([0x7c, 0x00, r, g, b, (idx >> 8) & 0xff, idx & 0xff, 0xff, 0xcf]);
+      },
+      erase: (i) => {
+        const idx = clamp(i, 0, 65535);
+        return pkt([0x7c, 0x01, 0, 0, 0, (idx >> 8) & 0xff, idx & 0xff, 0xff, 0xcf]);
+      },
+      clear: (n) => {
+        const cnt = clamp(n, 0, 65535);
+        return pkt([0x7c, 0x02, 0, 0, 0, (cnt >> 8) & 0xff, cnt & 0xff, 0xff, 0xcf]);
+      },
     },
   };
 
@@ -119,7 +131,7 @@
     const h = String(hex8 || 'A1234567').replace(/[^0-9a-f]/gi, '').padEnd(8, '0').slice(0, 8);
     const d = date || new Date();
     const wd = d.getDay() === 0 ? 7 : d.getDay();
-    const p = [0, 2, 4, 6].map((o) => parseInt(h.substr(o, 2), 16));
+    const p = [0, 2, 4, 6].map((o) => parseInt(h.slice(o, o + 2), 16));
     return pkt([0x2a, 0x02, ...p, (wd << 5) | d.getHours(), d.getMinutes(), 0xaf]);
   }
 

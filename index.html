@@ -55,6 +55,17 @@
   details summary { cursor: pointer; color: var(--muted); }
   .paintbar[hidden] { display: none; }
   .check { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: 14px; }
+  .swatch-list { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .swatch-item { display: inline-flex; align-items: center; gap: 4px; background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; padding: 3px 6px; }
+  .swatch-item input[type=color] { width: 32px; height: 28px; padding: 1px; border-radius: 6px; }
+  .swatch-item button { min-height: 24px; padding: 2px 6px; font-size: 12px; }
+  .cp-bar { height: 24px; border-radius: 8px; border: 1px solid var(--line); flex: 1; min-width: 180px; }
+  .cp-list { display: grid; gap: 8px; margin-top: 10px; }
+  .cp-item { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+  .cp-swatches { display: inline-flex; gap: 3px; align-items: center; }
+  .cp-dot { width: 14px; height: 14px; border-radius: 4px; border: 1px solid rgba(255,255,255,.2); }
+  .cp-name { font-weight: 600; margin-right: auto; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .tag.warn { border-color: #6b4e1e; color: var(--warn); }
 </style>
 </head>
 <body>
@@ -84,6 +95,7 @@
       <button class="small" id="paintFill">Fill</button>
       <button class="small" id="paintClear">Clear</button>
       <button class="small" id="paintGradient">Gradient from colours</button>
+      <button class="small" id="paintSavePattern">Save as pattern</button>
     </div>
   </section>
 
@@ -144,6 +156,33 @@
       </details>
     </section>
   </div>
+
+  <section id="customPatternsSection">
+    <h2>Custom patterns — add new or overwrite existing</h2>
+    <p class="stats" style="margin-top:0">Add your own multi-colour or painted patterns without overwriting existing ones, or overwrite any existing pattern in-place (with one-click restore for built-ins).</p>
+    <div class="row">
+      <div class="field" style="min-width:180px"><label>Pattern name</label><input type="text" id="cpName" placeholder="My custom pattern" maxlength="60"></div>
+      <div class="field" style="min-width:170px"><label>Animation style</label><select id="cpStyle"></select></div>
+      <label class="check" id="cpBgWrap">Background <input type="color" id="cpBg" value="#000000"></label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <div class="swatch-list" id="cpColors"></div>
+      <button class="small" id="cpAddColor">+ Add colour</button>
+      <button class="small" id="cpLoadCurrent">Load from current pattern</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="cpBtnAdd">+ Add as new pattern</button>
+      <div class="field" style="min-width:190px"><label>Target pattern to overwrite</label><select id="cpTarget"></select></div>
+      <button id="cpBtnOverwrite">Overwrite target</button>
+      <button id="cpBtnRestore" hidden>Restore default</button>
+    </div>
+    <div class="cp-list" id="cpList"></div>
+    <div class="row" style="margin-top:10px">
+      <button class="small" id="cpExport">Export patterns JSON</button>
+      <button class="small" id="cpImport">Import patterns JSON</button>
+      <input type="file" id="cpImportFile" accept=".json,application/json" hidden>
+    </div>
+  </section>
 
   <section>
     <h2>Strips (left to right on the canvas)</h2>

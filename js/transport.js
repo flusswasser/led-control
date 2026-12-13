@@ -24,13 +24,16 @@
       this.desired = null;
       this.sent = null;
       this.running = false;
+      this._loopId = 0;
+      this._writing = null;
+      this.maxCmdRetries = opts.maxCmdRetries ?? 5;
       this.wake = null;
       this.stats = { writes: 0, errors: 0, cmdWrites: 0, frameWrites: 0, windowStart: performance.now(), windowWrites: 0, rate: 0 };
     }
     get def() { return P.PROFILES[this.profile] || P.PROFILES.ble; }
 
     setProfile(p) { this.profile = p; this.sent = null; this._kick(); }
-    command(bytes) { this.cmds.push(bytes); this._kick(); }
+    command(bytes) { this.cmds.push({ bytes, tries: 0 }); this._kick(); }
     /** Stop streaming frames (e.g. a built-in mode is running): drop any colour not yet sent,
      *  so it can't land after a mode command and cancel it. */
     clearFrame() { this.desired = null; this.sent = null; this._fresh = false; }
@@ -63,7 +66,10 @@
     _kick() { if (this.wake) { const w = this.wake; this.wake = null; w(); } }
 
     _nextPacket() {
-      if (this.cmds.length) return { bytes: this.cmds.shift(), kind: 'cmd' };
+      if (this.cmds.length) {
+        const item = this.cmds.shift();
+        return { bytes: item.bytes, kind: 'cmd', item };
+      }
       const d = this.desired;
       if (!d) return null;
       const def = this.def;
@@ -100,25 +106,51 @@
       return { bytes: black ? def.erase(best) : def.pixel(best, d[i], d[i + 1], d[i + 2]), kind: 'frame' };
     }
 
+    currentRate() {
+      const now = performance.now();
+      const dt = now - this.stats.windowStart;
+      if (dt >= 1500 && this.stats.windowWrites === 0) {
+        this.stats.rate = 0;
+        this.stats.windowStart = now;
+      }
+      return this.stats.rate;
+    }
+
     start() {
       if (this.running) return;
       this.running = true;
+      const loopId = ++this._loopId;
       (async () => {
-        while (this.running) {
+        while (this.running && this._loopId === loopId) {
+          if (this._writing) {
+            try { await this._writing; } catch (_) { /* handled by owning loop */ }
+            continue;
+          }
           const pk = this._nextPacket();
           if (!pk) { await new Promise((r) => { this.wake = r; }); continue; }
           const t0 = performance.now();
+          const raw = Promise.resolve().then(() => this.writeFn(pk.bytes));
+          const p = raw.finally(() => { if (this._writing === p) this._writing = null; });
+          this._writing = p;
           try {
-            await this.writeFn(pk.bytes);
+            await p;
+            if (!this.running || this._loopId !== loopId) break;
             this.stats.writes++; this.stats.windowWrites++;
             pk.kind === 'cmd' ? this.stats.cmdWrites++ : this.stats.frameWrites++;
             if (this.onSent) this.onSent(pk.bytes, pk.kind);
           } catch (e) {
             this.stats.errors++;
-            if (pk.kind === 'cmd') this.cmds.unshift(pk.bytes); // retry commands, frames self-heal
-            else this.sent = null;
+            if (pk.kind === 'cmd') {
+              pk.item.tries++;
+              if (pk.item.tries < this.maxCmdRetries && this.running && this._loopId === loopId) {
+                this.cmds.unshift(pk.item); // bounded retry for commands; frames self-heal
+              }
+            } else {
+              this.sent = null;
+            }
             if (this.onError) this.onError(e);
             await sleep(150);
+            if (!this.running || this._loopId !== loopId) break;
           }
           const now = performance.now();
           if (now - this.stats.windowStart >= 1000) {
@@ -131,7 +163,7 @@
         }
       })();
     }
-    stop() { this.running = false; this._kick(); }
+    stop() { this.running = false; this._loopId++; this._kick(); }
   }
 
   /** Web Bluetooth connection to one controller. */
@@ -142,15 +174,28 @@
       this.onNotify = onNotify;
       this.onDisconnect = onDisconnect;
       this.noResponse = false;
-      this._handler = () => this.onDisconnect && this.onDisconnect();
+      this._onCharChanged = (ev) => {
+        const v = new Uint8Array(ev.target.value.buffer);
+        if (this.onNotify) this.onNotify(v);
+      };
+      this._handler = () => {
+        this._detachChar();
+        if (this.onDisconnect) this.onDisconnect();
+      };
       device.addEventListener('gattserverdisconnected', this._handler);
+    }
+    _detachChar() {
+      if (this.char) {
+        try { this.char.removeEventListener('characteristicvaluechanged', this._onCharChanged); } catch (_) { /* ignore */ }
+        this.char = null;
+      }
     }
     get connected() { return !!(this.device.gatt && this.device.gatt.connected && this.char); }
     async connect() {
+      this._detachChar();
       const server = await this.device.gatt.connect();
       // MELK/ELK strips use FFF0/FFF3, LED LAMP strips FFE0/FFE1: use whichever this strip has
       let lastErr = null;
-      this.char = null;
       for (const s of P.SERVICES) {
         try {
           const svc = await server.getPrimaryService(s.service);
@@ -164,10 +209,7 @@
       if (this.char.properties.notify) {
         try {
           await this.char.startNotifications();
-          this.char.addEventListener('characteristicvaluechanged', (ev) => {
-            const v = new Uint8Array(ev.target.value.buffer);
-            if (this.onNotify) this.onNotify(v);
-          });
+          this.char.addEventListener('characteristicvaluechanged', this._onCharChanged);
         } catch (_) { /* notifications are optional */ }
       }
     }
@@ -178,9 +220,9 @@
       return this.char.writeValue(bytes);
     }
     disconnect() {
+      this._detachChar();
       this.device.removeEventListener('gattserverdisconnected', this._handler);
       if (this.device.gatt && this.device.gatt.connected) this.device.gatt.disconnect();
-      this.char = null;
     }
   }
 
@@ -232,7 +274,8 @@
         if (b[1] === 0x01) { st.brightness = b[2]; return 'brightness'; }
         if (b[1] === 0xff && b[2] === 0x03) { st.mode = b[3]; return 'mode'; }
         if (b[1] === 0x03) { st.mode = b[2]; return 'mode'; }
-        return 'speed';
+        if (b[2] === 0x02 || b[1] === 0x02) return 'speed';
+        return 'unknown';
       }
       if (h === 0x7c && t === 0xcf) {
         const idx = (b[5] << 8) | b[6];

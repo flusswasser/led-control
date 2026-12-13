@@ -21,12 +21,15 @@
   let canvasBuf = new Float32Array(3);
   const fxState = {};
 
+  let cpDraft = { name: 'My custom pattern', style: 'smooth', colors: ['#ff2a6d', '#ffa600', '#1f6bff'], bg: '#05010a' };
+
   // ---------- persistence ----------
   function save() {
     const data = {
       fx: S.fx, hw: S.hw, link: S.link,
       strips: S.strips.map((s) => ({ id: s.id, kind: s.kind, name: s.name, profile: s.profile, pixels: s.pixels, ledCount: s.ledCount, span: s.span, gap: s.gap, reverse: s.reverse, enabled: s.enabled, password: s.password, sendPassword: s.sendPassword })),
       paint: S.paint ? Array.from(S.paint, (v) => Math.round(v)) : null,
+      customPatterns: FX.listCustomPatterns(),
     };
     try { localStorage.setItem(STORE_KEY, JSON.stringify(data)); } catch (_) { /* quota or private mode */ }
   }
@@ -48,8 +51,8 @@
   function makeStrip(cfg) {
     const s = Object.assign({
       uid: uidSeq++, id: '', kind: 'sim', name: 'Strip', profile: 'ble', pixels: 60, span: 30, gap: 0,
-      reverse: false, enabled: true, password: 'A1234567', sendPassword: true,
-      status: 'disconnected', dev: null, link: null, frame: null, identifyUntil: 0, removed: false, _seed: Math.random(),
+      reverse: false, enabled: true, powered: true, password: 'A1234567', sendPassword: true,
+      status: 'disconnected', dev: null, link: null, frame: null, identifyUntil: 0, removed: false, _connGen: 0, _seed: Math.random(),
     }, cfg);
     s.profileDef = P.PROFILES[s.profile];
     s.link = new T.StripLink((b) => {
@@ -74,13 +77,26 @@
 
   function afterConnect(s) {
     s.status = 'connected';
+    s.powered = true;
     s.link.cmds.length = 0;
-    if (s.sendPassword && s.kind === 'ble') s.link.command(P.passwordPacket(s.password));
+    if (s.sendPassword && s.kind === 'ble' && s.profile !== 'elk') s.link.command(P.passwordPacket(s.password));
     s.link.command(s.profileDef.on());
     s.link.command(s.profileDef.brightness(S.hw.brightness));
     if (S.fx.running) s.link.invalidate(); else s.link.clearFrame(); // paused: leave the strip's own effect alone
     s.link.start();
     log(s, `connected (${s.profileDef.label})`);
+    renderStrips();
+  }
+
+  function powerStrip(s, on) {
+    s.powered = !!on;
+    if (on) {
+      s.link.command(s.profileDef.on());
+      if (S.fx.running) s.link.invalidate();
+    } else {
+      s.link.clearFrame();
+      s.link.command(s.profileDef.off());
+    }
     renderStrips();
   }
 
@@ -129,7 +145,18 @@
     onLayoutChange();
   }
 
+  function syncDetectedFamily(s, device) {
+    if (!s.dev) return;
+    if (s.dev.family === 'elk' && s.profile !== 'elk') setProfile(s, 'elk');
+    else if (s.dev.family === 'ledlamp' && s.profile === 'elk') {
+      const detected = P.detectProfile(device && device.name);
+      setProfile(s, detected === 'elk' ? 'ble' : detected);
+    }
+  }
+
   async function connectBle(s, device) {
+    const gen = (s._connGen = (s._connGen || 0) + 1);
+    s.link.stop();
     if (s.dev && s.dev.disconnect) s.dev.disconnect();
     s.status = 'connecting'; renderStrips();
     s.dev = new T.BleDevice(device, {
@@ -141,9 +168,11 @@
     });
     try {
       await s.dev.connect();
-      if (s.dev.family === 'elk' && s.profile !== 'elk') setProfile(s, 'elk');
+      if (s.removed || s._connGen !== gen) return;
+      syncDetectedFamily(s, device);
       afterConnect(s);
     } catch (e) {
+      if (s.removed || s._connGen !== gen) return;
       s.status = 'disconnected';
       log(s, 'connect failed: ' + e.message);
       showMsg(s.name + ': connect failed: ' + e.message);
@@ -152,25 +181,32 @@
   }
 
   async function onBleDisconnect(s) {
+    const gen = (s._connGen = (s._connGen || 0) + 1);
     s.status = 'disconnected';
     s.link.stop();
     log(s, 'disconnected');
     renderStrips();
     // automatic reconnect with backoff
-    for (let i = 0; i < 5 && !s.removed && s.status !== 'connected'; i++) {
+    for (let i = 0; i < 5 && !s.removed && s._connGen === gen && s.status !== 'connected'; i++) {
       await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
-      if (s.removed || s.status === 'connected' || !s.dev) return;
+      if (s.removed || s._connGen !== gen || s.status === 'connected' || !s.dev) return;
       try {
         s.status = 'connecting'; renderStrips();
         await s.dev.connect();
+        if (s.removed || s._connGen !== gen) return;
+        syncDetectedFamily(s, s.dev.device);
         afterConnect(s);
         return;
-      } catch (_) { s.status = 'disconnected'; renderStrips(); }
+      } catch (_) {
+        if (s.removed || s._connGen !== gen) return;
+        s.status = 'disconnected'; renderStrips();
+      }
     }
   }
 
   function removeStrip(s) {
     s.removed = true;
+    s._connGen = (s._connGen || 0) + 1;
     s.link.stop();
     if (s.dev && s.dev.disconnect) s.dev.disconnect();
     S.strips = S.strips.filter((x) => x !== s);
@@ -182,7 +218,7 @@
     const devices = await navigator.bluetooth.getDevices();
     for (const d of devices) {
       const s = S.strips.find((x) => x.kind === 'ble' && x.id === d.id);
-      if (s && s.status !== 'connected') connectBle(s, d);
+      if (s && s.status === 'disconnected') connectBle(s, d);
     }
   }
 
@@ -228,8 +264,8 @@
           <button class="small" data-a="up" ${idx === 0 ? 'disabled' : ''} title="Move left">◀</button>
           <button class="small" data-a="down" ${idx === S.strips.length - 1 ? 'disabled' : ''} title="Move right">▶</button>
           <button class="small" data-a="identify" title="Flash this strip">Identify</button>
-          <button class="small" data-a="on">On</button>
-          <button class="small" data-a="off">Off</button>
+          <button class="small ${s.powered ? 'on' : ''}" data-a="on">On</button>
+          <button class="small ${!s.powered ? 'on' : ''}" data-a="off">Off</button>
           ${s.kind === 'ble' && s.status !== 'connected' ? '<button class="small" data-a="reconnect">Reconnect</button>' : ''}
           <button class="small" data-a="remove" title="Disconnect and remove">✕</button>
         </div>
@@ -247,7 +283,7 @@
           <button class="small" data-a="ledcount">Send LED count</button>
           <span class="stats">MELK strips take one colour at a time from this app; in the combined pattern each strip is one block.</span>
         </div>` : ''}
-        ${s.kind === 'ble' ? `<div class="row">
+        ${s.kind === 'ble' && s.profile !== 'elk' ? `<div class="row">
           <label class="check"><input type="checkbox" data-f="sendPassword" ${s.sendPassword ? 'checked' : ''}> Send password + clock on connect</label>
           <input type="text" data-f="password" value="${escapeHtml(s.password)}" maxlength="8" style="width:110px" title="8 hex digits, default A1234567">
         </div>` : ''}
@@ -261,8 +297,8 @@
           [S.strips[idx], S.strips[j]] = [S.strips[j], S.strips[idx]];
           onLayoutChange();
         } else if (a === 'identify') s.identifyUntil = performance.now() + 2400;
-        else if (a === 'on') s.link.command(s.profileDef.on());
-        else if (a === 'off') s.link.command(s.profileDef.off());
+        else if (a === 'on') powerStrip(s, true);
+        else if (a === 'off') powerStrip(s, false);
         else if (a === 'remove') removeStrip(s);
         else if (a === 'ledcount' && s.profileDef.ledCount) { s.link.command(s.profileDef.ledCount(s.ledCount || 60)); log(s, 'LED count ' + (s.ledCount || 60)); }
         else if (a === 'reconnect' && s.dev) connectBle(s, s.dev.device);
@@ -273,11 +309,11 @@
         if (!f) return;
         const v = ev.target.type === 'checkbox' ? ev.target.checked : ev.target.value;
         if (f === 'profile') { setProfile(s, v); if (P.PROFILES[v].addressable && s.span < 10) s.span = s.pixels; }
-        else if (f === 'pixels') s.pixels = clampInt(v, 1, 1024);
-        else if (f === 'span') s.span = clampInt(v, 1, 2000);
-        else if (f === 'gap') s.gap = clampInt(v, 0, 2000);
-        else if (f === 'ledCount') s.ledCount = clampInt(v, 1, 2048);
-        else if (f === 'password') s.password = String(v).replace(/[^0-9a-f]/gi, '').slice(0, 8).toUpperCase() || 'A1234567';
+        else if (f === 'pixels') { s.pixels = clampInt(v, 1, 1024); ev.target.value = s.pixels; }
+        else if (f === 'span') { s.span = clampInt(v, 1, 2000); ev.target.value = s.span; }
+        else if (f === 'gap') { s.gap = clampInt(v, 0, 2000); ev.target.value = s.gap; }
+        else if (f === 'ledCount') { s.ledCount = clampInt(v, 1, 2048); ev.target.value = s.ledCount; }
+        else if (f === 'password') { s.password = String(v).replace(/[^0-9a-f]/gi, '').slice(0, 8).toUpperCase() || 'A1234567'; ev.target.value = s.password; }
         else s[f] = v;
         onLayoutChange();
       });
@@ -286,7 +322,10 @@
     });
   }
 
-  const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, parseInt(v, 10) || lo));
+  const clampInt = (v, lo, hi) => {
+    const n = parseInt(v, 10);
+    return Math.max(lo, Math.min(hi, Number.isFinite(n) ? n : lo));
+  };
   const escapeHtml = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   // ---------- controls ----------
@@ -296,15 +335,121 @@
     return (...args) => {
       pending = args;
       const now = performance.now();
-      if (now - last >= ms) { last = now; fn(...pending); pending = null; return; }
+      if (now - last >= ms) { clearTimeout(timer); timer = null; last = now; fn(...pending); pending = null; return; }
       clearTimeout(timer);
-      timer = setTimeout(() => { last = performance.now(); if (pending) fn(...pending); pending = null; }, ms - (now - last));
+      timer = setTimeout(() => { timer = null; last = performance.now(); if (pending) fn(...pending); pending = null; }, ms - (now - last));
     };
   }
 
-  function bindControls() {
+  // ---------- custom patterns UI ----------
+  function paintColorsFromCanvas() {
+    if (!S.paint || !S.paintL) return ['#ff2a6d', '#1f6bff'];
+    const maxStops = 128;
+    const n = Math.min(S.paintL, maxStops);
+    const cols = [];
+    for (let i = 0; i < n; i++) {
+      const src = Math.min(S.paintL - 1, Math.floor(((i + 0.5) / n) * S.paintL));
+      cols.push(FX.rgbToHex(S.paint[src * 3], S.paint[src * 3 + 1], S.paint[src * 3 + 2]));
+    }
+    return cols;
+  }
+
+  function refreshEffectOptions() {
     const effSel = $('effect');
-    effSel.innerHTML = Object.entries(FX.EFFECTS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
+    const prevEff = S.fx.effect;
+    const builtinOpts = Object.keys(FX.BUILTIN_EFFECTS).map((id) => {
+      const label = FX.isOverridden(id) ? `${FX.EFFECTS[id].label} (overwritten)` : FX.EFFECTS[id].label;
+      return `<option value="${escapeHtml(id)}">${escapeHtml(label)}</option>`;
+    }).join('');
+    const customList = FX.listCustomPatterns().filter((p) => !FX.isBuiltin(p.id));
+    effSel.innerHTML = `<optgroup label="Built-in patterns">${builtinOpts}</optgroup>` +
+      (customList.length ? `<optgroup label="Custom patterns">${customList.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('')}</optgroup>` : '');
+    S.fx.effect = Object.prototype.hasOwnProperty.call(FX.EFFECTS, prevEff) ? prevEff : 'rainbow';
+    effSel.value = S.fx.effect;
+    $('paintBar').hidden = S.fx.effect !== 'paint';
+
+    const targetSel = $('cpTarget');
+    const prevTarget = targetSel.value;
+    const targets = Object.entries(FX.EFFECTS).filter(([id]) => id !== 'paint');
+    targetSel.innerHTML = targets.map(([id, def]) => {
+      const tag = FX.isOverridden(id) ? ' (overwritten)' : (!FX.isBuiltin(id) ? ' (custom)' : '');
+      return `<option value="${escapeHtml(id)}">${escapeHtml(def.label + tag)}</option>`;
+    }).join('');
+    if (prevTarget && Object.prototype.hasOwnProperty.call(FX.EFFECTS, prevTarget) && prevTarget !== 'paint') {
+      targetSel.value = prevTarget;
+    } else if (S.fx.effect !== 'paint') {
+      targetSel.value = S.fx.effect;
+    } else if (targets.length) {
+      targetSel.value = targets[0][0];
+    }
+    updateRestoreButton();
+    renderCustomList();
+  }
+
+  function updateRestoreButton() {
+    const tid = $('cpTarget').value;
+    $('cpBtnRestore').hidden = !FX.isOverridden(tid);
+  }
+
+  function renderDraftEditor() {
+    $('cpName').value = cpDraft.name;
+    $('cpStyle').value = cpDraft.style;
+    $('cpBg').value = cpDraft.bg;
+    const showBg = cpDraft.style === 'wave' || cpDraft.style === 'chase' || cpDraft.style === 'twinkle' || cpDraft.style === 'strobe';
+    $('cpBgWrap').hidden = !showBg;
+    const host = $('cpColors');
+    host.innerHTML = '';
+    if (cpDraft.style === 'paint') {
+      const stops = cpDraft.colors.map((c, i) => `${c} ${(i / Math.max(1, cpDraft.colors.length - 1) * 100).toFixed(1)}%`).join(',');
+      host.innerHTML = `<div class="cp-bar" style="background:linear-gradient(90deg,${stops})"></div><span class="stats">${cpDraft.colors.length} painted stops</span>`;
+      $('cpAddColor').hidden = true;
+      return;
+    }
+    $('cpAddColor').hidden = cpDraft.colors.length >= 16;
+    cpDraft.colors.forEach((col, i) => {
+      const item = document.createElement('div');
+      item.className = 'swatch-item';
+      item.innerHTML = `<input type="color" value="${escapeHtml(col)}" data-ci="${i}" aria-label="Colour ${i + 1}">` +
+        `<button type="button" data-ca="left" data-ci="${i}" ${i === 0 ? 'disabled' : ''} title="Move left">◀</button>` +
+        `<button type="button" data-ca="right" data-ci="${i}" ${i === cpDraft.colors.length - 1 ? 'disabled' : ''} title="Move right">▶</button>` +
+        `<button type="button" data-ca="del" data-ci="${i}" ${cpDraft.colors.length <= 1 ? 'disabled' : ''} title="Remove colour">✕</button>`;
+      host.appendChild(item);
+    });
+  }
+
+  function renderCustomList() {
+    const host = $('cpList');
+    const items = FX.listCustomPatterns();
+    if (!items.length) {
+      host.innerHTML = '<div class="stats">No custom or overwritten patterns yet. Design one above and click <b>+ Add as new pattern</b> or <b>Overwrite target</b>.</div>';
+      return;
+    }
+    host.innerHTML = '';
+    for (const p of items) {
+      const overridden = FX.isOverridden(p.id);
+      const orig = overridden ? FX.getBuiltinLabel(p.id) : null;
+      const el = document.createElement('div');
+      el.className = 'cp-item';
+      const swatchCols = p.colors.slice(0, 10);
+      const styleLabel = FX.CUSTOM_STYLES[p.style] ? FX.CUSTOM_STYLES[p.style].label : p.style;
+      el.innerHTML = `
+        <div class="cp-swatches">${swatchCols.map((c) => `<span class="cp-dot" style="background:${escapeHtml(c)}"></span>`).join('')}</div>
+        <div class="cp-name">
+          <span>${escapeHtml(p.name)}</span>
+          <span class="tag">${escapeHtml(styleLabel)}</span>
+          ${overridden ? `<span class="tag warn">overwrites ${escapeHtml(orig)}</span>` : '<span class="tag">custom</span>'}
+        </div>
+        <button class="small" data-cpa="use" data-id="${escapeHtml(p.id)}">Use</button>
+        <button class="small" data-cpa="edit" data-id="${escapeHtml(p.id)}">Edit</button>
+        <button class="small" data-cpa="remove" data-id="${escapeHtml(p.id)}">${overridden ? 'Restore default' : 'Delete'}</button>`;
+      host.appendChild(el);
+    }
+  }
+
+  function bindControls() {
+    $('cpStyle').innerHTML = Object.entries(FX.CUSTOM_STYLES).map(([k, v]) => `<option value="${k}">${escapeHtml(v.label)}</option>`).join('');
+    refreshEffectOptions();
+    renderDraftEditor();
     $('bleMode').innerHTML = P.BLE_MODES.map(([v, n]) => `<option value="${v}">${n}</option>`).join('');
     $('elkMode').innerHTML = P.ELK_MODES.map(([g, list]) => `<optgroup label="${g}">${list.map(([v, n]) => `<option value="m:${v}">${escapeHtml(n)}</option>`).join('')}</optgroup>`).join('') +
       `<optgroup label="Scenes">${P.ELK_SCENES.map(([v, n]) => `<option value="s:${v}">${escapeHtml(n)}</option>`).join('')}</optgroup>`;
@@ -332,7 +477,11 @@
     $('modeSpeed').value = S.hw.modeSpeed;
     $('hwBright').value = S.hw.brightness;
     $('bleMode').addEventListener('change', () => { S.hw.bleMode = Number($('bleMode').value); saveSoon(); });
-    $('dmxMode').addEventListener('change', () => { S.hw.dmxMode = clampInt($('dmxMode').value, 1, 255); saveSoon(); });
+    $('dmxMode').addEventListener('change', () => {
+      S.hw.dmxMode = clampInt($('dmxMode').value, 1, 255);
+      $('dmxMode').value = S.hw.dmxMode;
+      saveSoon();
+    });
     const sendSpeed = trailing((v) => connected().forEach((s) => s.link.command(s.profileDef.speed(v))), 120);
     $('modeSpeed').addEventListener('input', () => { S.hw.modeSpeed = Number($('modeSpeed').value); showValues(); if (!S.fx.running) sendSpeed(S.hw.modeSpeed); saveSoon(); });
     const sendBright = trailing((v) => connected().forEach((s) => s.link.command(s.profileDef.brightness(v))), 120);
@@ -340,6 +489,7 @@
     $('btnSendMode').addEventListener('click', () => {
       setRunning(false);
       for (const s of connected()) {
+        s.powered = true;
         if (s.profile === 'elk') {
           const [kind, num] = S.hw.elkMode.split(':');
           s.link.command(kind === 's' ? s.profileDef.scene(Number(num)) : s.profileDef.mode(Number(num)));
@@ -352,12 +502,16 @@
         s.link.command(s.profileDef.speed(S.hw.modeSpeed));
         log(s, `built-in mode ${isBle ? '0x' + S.hw.bleMode.toString(16) : S.hw.dmxMode}`);
       }
+      renderStrips();
     });
 
+    const linkBounds = { maxRate: [5, 200], threshold: [0, 64], simRate: [5, 500] };
     for (const id of ['maxRate', 'threshold', 'simRate']) {
       $(id).value = S.link[id];
       $(id).addEventListener('change', () => {
-        S.link[id] = Number($(id).value);
+        const [lo, hi] = linkBounds[id];
+        S.link[id] = clampInt($(id).value, lo, hi);
+        $(id).value = S.link[id];
         for (const s of S.strips) {
           s.link.minIntervalMs = 1000 / Math.max(1, S.link.maxRate);
           s.link.threshold = S.link.threshold;
@@ -369,10 +523,132 @@
 
     $('btnAdd').addEventListener('click', addBle);
     $('btnAddSim').addEventListener('click', addSim);
-    $('btnAllOn').addEventListener('click', () => connected().forEach((s) => s.link.command(s.profileDef.on())));
-    $('btnAllOff').addEventListener('click', () => connected().forEach((s) => s.link.command(s.profileDef.off())));
+    $('btnAllOn').addEventListener('click', () => connected().forEach((s) => powerStrip(s, true)));
+    $('btnAllOff').addEventListener('click', () => connected().forEach((s) => powerStrip(s, false)));
     $('btnKnown').addEventListener('click', reconnectKnown);
     $('logClear').addEventListener('click', () => { S.log = []; logDirty = true; });
+
+    // custom pattern editor
+    $('cpName').addEventListener('input', () => { cpDraft.name = $('cpName').value; });
+    $('cpStyle').addEventListener('change', () => {
+      cpDraft.style = $('cpStyle').value;
+      if (cpDraft.style !== 'paint' && cpDraft.colors.length > 16) cpDraft.colors = cpDraft.colors.slice(0, 16);
+      renderDraftEditor();
+    });
+    $('cpBg').addEventListener('input', () => { cpDraft.bg = $('cpBg').value; });
+    $('cpColors').addEventListener('input', (ev) => {
+      const i = ev.target.dataset.ci;
+      if (i != null) cpDraft.colors[Number(i)] = ev.target.value;
+    });
+    $('cpColors').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button');
+      if (!btn) return;
+      const act = btn.dataset.ca, i = Number(btn.dataset.ci);
+      if (act === 'left' && i > 0) [cpDraft.colors[i - 1], cpDraft.colors[i]] = [cpDraft.colors[i], cpDraft.colors[i - 1]];
+      else if (act === 'right' && i < cpDraft.colors.length - 1) [cpDraft.colors[i], cpDraft.colors[i + 1]] = [cpDraft.colors[i + 1], cpDraft.colors[i]];
+      else if (act === 'del' && cpDraft.colors.length > 1) cpDraft.colors.splice(i, 1);
+      renderDraftEditor();
+    });
+    $('cpAddColor').addEventListener('click', () => {
+      if (cpDraft.colors.length >= 16) return;
+      const nextPalette = ['#ff2a6d', '#ffa600', '#00e5ff', '#3ecf8e', '#8c52ff', '#ffffff'];
+      cpDraft.colors.push(nextPalette[cpDraft.colors.length % nextPalette.length]);
+      renderDraftEditor();
+    });
+    $('cpLoadCurrent').addEventListener('click', () => {
+      if (S.fx.effect === 'paint') {
+        cpDraft = { name: 'Painted pattern', style: 'paint', colors: paintColorsFromCanvas(), bg: '#000000' };
+      } else {
+        cpDraft = FX.getStarterDef(S.fx.effect, S.fx);
+        $('cpTarget').value = S.fx.effect;
+        updateRestoreButton();
+      }
+      renderDraftEditor();
+    });
+    $('cpTarget').addEventListener('change', updateRestoreButton);
+    $('cpBtnAdd').addEventListener('click', () => {
+      const created = FX.addCustomPattern(cpDraft);
+      S.fx.effect = created.id;
+      refreshEffectOptions();
+      if (!S.fx.running) setRunning(true);
+      save();
+    });
+    $('cpBtnOverwrite').addEventListener('click', () => {
+      const tid = $('cpTarget').value;
+      if (!tid) return;
+      FX.overwritePattern(tid, cpDraft);
+      S.fx.effect = tid;
+      refreshEffectOptions();
+      if (!S.fx.running) setRunning(true);
+      save();
+    });
+    $('cpBtnRestore').addEventListener('click', () => {
+      const tid = $('cpTarget').value;
+      if (!tid) return;
+      FX.removeCustomPattern(tid);
+      refreshEffectOptions();
+      save();
+    });
+    $('cpList').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button');
+      if (!btn) return;
+      const act = btn.dataset.cpa, id = btn.dataset.id;
+      if (act === 'use') {
+        S.fx.effect = id;
+        $('effect').value = id;
+        $('paintBar').hidden = id !== 'paint';
+        if (!S.fx.running) setRunning(true);
+        saveSoon();
+      } else if (act === 'edit') {
+        const def = FX.getCustomPattern(id);
+        if (def) {
+          cpDraft = def;
+          if (id !== 'paint') $('cpTarget').value = id;
+          updateRestoreButton();
+          renderDraftEditor();
+        }
+      } else if (act === 'remove') {
+        const res = FX.removeCustomPattern(id);
+        if (res === 'deleted' && S.fx.effect === id) S.fx.effect = 'rainbow';
+        refreshEffectOptions();
+        save();
+      }
+    });
+    $('cpExport').addEventListener('click', () => {
+      const data = JSON.stringify(FX.listCustomPatterns(), null, 2);
+      const blob = new Blob([data], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'led-custom-patterns.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    $('cpImport').addEventListener('click', () => $('cpImportFile').click());
+    $('cpImportFile').addEventListener('change', async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = '';
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        if (!Array.isArray(parsed)) throw new Error('Expected a JSON array of patterns');
+        let count = 0;
+        for (const item of parsed) {
+          if (!item || typeof item !== 'object') continue;
+          if (FX.canOverwrite(item.id)) {
+            FX.overwritePattern(item.id, item);
+          } else {
+            FX.addCustomPattern(item);
+          }
+          count++;
+        }
+        refreshEffectOptions();
+        save();
+        showMsg('');
+        log(null, `imported ${count} custom pattern(s)`);
+      } catch (err) {
+        showMsg('Pattern import failed: ' + (err && err.message ? err.message : err));
+      }
+    });
 
     // paint tools
     $('brushSize').addEventListener('input', showValues);
@@ -382,6 +658,11 @@
       const a = FX.hexToRgb(S.fx.c1), b = FX.hexToRgb(S.fx.c2 === '#05010a' ? S.fx.c3 : S.fx.c2);
       for (let x = 0; x < S.paintL; x++) { const t = x / Math.max(1, S.paintL - 1); S.paint.set([0, 1, 2].map((i) => a[i] + (b[i] - a[i]) * t), x * 3); }
       saveSoon();
+    });
+    $('paintSavePattern').addEventListener('click', () => {
+      cpDraft = { name: 'Painted pattern', style: 'paint', colors: paintColorsFromCanvas(), bg: '#000000' };
+      renderDraftEditor();
+      $('customPatternsSection').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     });
     bindPaint();
     showValues();
@@ -452,24 +733,24 @@
     g.fillStyle = '#08090c'; g.fillRect(0, 0, W, H);
     const L = layout.L;
     const topH = Math.round(H * 0.42), gapY = Math.round(H * 0.12), botY = topH + gapY, botH = H - botY - Math.round(14 * dpr);
-    // top: virtual canvas
-    for (let x = 0; x < L; x++) {
-      const x0 = Math.floor((x / L) * W), x1 = Math.ceil(((x + 1) / L) * W);
-      const k = S.fx.brightness / 100;
-      g.fillStyle = `rgb(${canvasBuf[x * 3] * k | 0},${canvasBuf[x * 3 + 1] * k | 0},${canvasBuf[x * 3 + 2] * k | 0})`;
-      g.fillRect(x0, 0, x1 - x0, topH);
-    }
-    // bottom: per strip, what it is showing
+    // top: virtual canvas (skipped when paused since message covers it)
     g.font = `${11 * dpr}px system-ui, sans-serif`;
     g.textBaseline = 'top';
     if (!S.fx.running) {
-      g.fillStyle = '#08090c'; g.fillRect(0, 0, W, topH);
       g.fillStyle = '#9aa3b2';
       g.fillText('Custom effect paused: strips are running their built-in mode. Tap "Paused" to resume.', 8 * dpr, topH / 2 - 6 * dpr);
     } else if (!layout.segs.length) {
       g.fillStyle = '#9aa3b2';
       g.fillText('Add a strip to start.', 8 * dpr, topH / 2 - 6 * dpr);
+    } else {
+      for (let x = 0; x < L; x++) {
+        const x0 = Math.floor((x / L) * W), x1 = Math.ceil(((x + 1) / L) * W);
+        const k = S.fx.brightness / 100;
+        g.fillStyle = `rgb(${canvasBuf[x * 3] * k | 0},${canvasBuf[x * 3 + 1] * k | 0},${canvasBuf[x * 3 + 2] * k | 0})`;
+        g.fillRect(x0, 0, x1 - x0, topH);
+      }
     }
+    // bottom: per strip, what it is showing
     for (const sg of layout.segs) {
       const s = sg.strip;
       const x0 = (sg.start / L) * W, w = (sg.span / L) * W;
@@ -510,6 +791,13 @@
   }
 
   // ---------- main loop ----------
+  function flashStrip(s, now) {
+    const n = s.profileDef.addressable ? Math.max(1, s.pixels | 0) : 1;
+    if (!s.frame || s.frame.length !== n * 3) s.frame = new Uint8Array(n * 3);
+    s.frame.fill(Math.floor((s.identifyUntil - now) / 300) % 2 ? 255 : 0);
+    s.link.setFrame(s.frame);
+  }
+
   function frame(now) {
     const t = (now - S.t0) / 1000;
     if (S.fx.running && layout.segs.length) {
@@ -518,21 +806,19 @@
       for (const sg of layout.segs) {
         const s = sg.strip;
         if (s.status !== 'connected') continue;
+        if (now < s.identifyUntil) { flashStrip(s, now); continue; }
+        if (!s.powered) continue;
         s.frame = FX.sampleStrip(canvasBuf, sg, S.fx.brightness / 100, s.frame, FX.sampleModeOf(S.fx.effect));
-        if (now < s.identifyUntil) s.frame.fill(Math.floor((s.identifyUntil - now) / 300) % 2 ? 255 : 0);
         s.link.setFrame(s.frame);
       }
-    } else if (layout.segs.length) {
-      for (const sg of layout.segs) {
-        const s = sg.strip;
-        if (s.status === 'connected' && now < s.identifyUntil) {
-          s.frame = FX.sampleStrip(canvasBuf, sg, 1, s.frame);
-          s.frame.fill(Math.floor((s.identifyUntil - now) / 300) % 2 ? 255 : 0);
-          s.link.setFrame(s.frame);
-        } else if (s.identifyUntil) {
-          s.identifyUntil = 0;
-          s.link.clearFrame();
-        }
+    }
+    for (const s of S.strips) {
+      if (s.status !== 'connected') continue;
+      if (now < s.identifyUntil) {
+        if (!S.fx.running || !s.enabled) flashStrip(s, now);
+      } else if (s.identifyUntil) {
+        s.identifyUntil = 0;
+        if (!S.fx.running || !s.powered || !s.enabled) s.link.clearFrame();
       }
     }
     drawPreview();
@@ -543,10 +829,11 @@
   setInterval(() => {
     let total = 0;
     for (const s of S.strips) {
-      total += s.link.stats.rate;
+      const rate = s.link.currentRate();
+      total += rate;
       if (s._statsEl) {
         const bl = s.link.backlog();
-        s._statsEl.textContent = `${s.status} · ${s.link.stats.rate.toFixed(0)} writes/s · ${s.profileDef.addressable ? s.pixels + ' px' : 'whole-strip colour'}` +
+        s._statsEl.textContent = `${s.status}${s.powered ? '' : ' (off)'} · ${rate.toFixed(0)} writes/s · ${s.profileDef.addressable ? s.pixels + ' px' : 'whole-strip colour'}` +
           ` · ${bl ? bl + ' px catching up' : 'in sync'}${s.link.stats.errors ? ' · ' + s.link.stats.errors + ' errors' : ''}`;
       }
     }
@@ -561,9 +848,16 @@
     if (navigator.bluetooth && navigator.bluetooth.getDevices) $('btnKnown').hidden = false;
     const saved = load();
     if (saved) {
+      if (saved.customPatterns) FX.loadCustomPatterns(saved.customPatterns);
       Object.assign(S.fx, saved.fx || {});
       Object.assign(S.hw, saved.hw || {});
       Object.assign(S.link, saved.link || {});
+      if (!Object.prototype.hasOwnProperty.call(FX.EFFECTS, S.fx.effect)) S.fx.effect = 'rainbow';
+      const validElk = P.ELK_MODES.some(([, list]) => list.some(([v]) => `m:${v}` === S.hw.elkMode)) ||
+        P.ELK_SCENES.some(([v]) => `s:${v}` === S.hw.elkMode);
+      if (!validElk) S.hw.elkMode = 'm:0';
+      if (!P.BLE_MODES.some(([v]) => v === S.hw.bleMode)) S.hw.bleMode = 0x88;
+      S.hw.dmxMode = clampInt(S.hw.dmxMode, 1, 255);
       for (const c of saved.strips || []) {
         if (!P.PROFILES[c.profile]) c.profile = 'ble';
         const s = makeStrip(c);
