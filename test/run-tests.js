@@ -155,8 +155,25 @@ test('single-colour strips keep colours vivid and catch a passing comet', () => 
   assert.ok(Math.max(...c) - Math.min(...c) > 200, 'rainbow stays saturated, got ' + Array.from(c));
   buf.fill(0);
   buf.set([255, 255, 255], 70 * 3); // a small bright spot near the end of strip 2
-  assert.deepStrictEqual(Array.from(FX.sampleStrip(buf, L.segs[1], 1)), [255, 255, 255]);
-  assert.deepStrictEqual(Array.from(FX.sampleStrip(buf, L.segs[0], 1)), [0, 0, 0]);
+  assert.strictEqual(FX.sampleModeOf('comet'), 'peak');
+  assert.deepStrictEqual(Array.from(FX.sampleStrip(buf, L.segs[1], 1, null, 'peak')), [255, 255, 255]);
+  assert.deepStrictEqual(Array.from(FX.sampleStrip(buf, L.segs[0], 1, null, 'peak')), [0, 0, 0]);
+});
+test('flowing patterns change smoothly on single-colour strips (no jumps)', () => {
+  const L = FX.buildLayout([strip('elk', 30, 1), strip('elk', 30, 1), strip('elk', 30, 1)]);
+  const buf = new Float32Array(L.L * 3);
+  for (const eff of ['journey', 'rainbow', 'gradient', 'wave']) {
+    for (const size of [0, 30, 70]) {
+      let prev = null, worst = 0;
+      for (let f = 0; f < 60 * 30; f++) { // 30 s at 60 fps
+        FX.renderCanvas(eff, { speed: 45, size, layoutMode: 'combined', c1: '#ff2a6d', c2: '#05010a', c3: '#1f6bff' }, f / 60, L, buf, {});
+        const c = L.segs.map((sg) => Array.from(FX.sampleStrip(buf, sg, 1, null, FX.sampleModeOf(eff))));
+        if (prev) c.forEach((x, i) => x.forEach((v, k) => { worst = Math.max(worst, Math.abs(v - prev[i][k])); }));
+        prev = c;
+      }
+      assert.ok(worst <= 12, `${eff} size ${size}: colour jumped by ${worst} in one frame`);
+    }
+  }
 });
 test('royal blue → orange → green → purple → pink transition', () => {
   const L = FX.buildLayout([strip('elk', 10, 1), strip('elk', 10, 1)]);

@@ -125,7 +125,8 @@
             this.stats.rate = (this.stats.windowWrites * 1000) / (now - this.stats.windowStart);
             this.stats.windowStart = now; this.stats.windowWrites = 0;
           }
-          const wait = this.minIntervalMs - (now - t0);
+          const fps = pk.kind === 'frame' && this.def.maxFps;
+          const wait = Math.max(this.minIntervalMs, fps ? 1000 / fps : 0) - (now - t0);
           if (wait > 0) await sleep(wait);
         }
       })();

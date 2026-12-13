@@ -43,6 +43,9 @@
     elk: {
       label: 'MELK / ELK strip (Magic Lantern)',
       addressable: false,
+      // colour updates per second: writes are unacknowledged and these controllers glitch
+      // when flooded; 30/s is already smooth for a whole-strip colour
+      maxFps: 30,
       on: () => pkt([0x7e, 0x04, 0x04, 0x01, 0x00, 0x01, 0xff, 0x00, 0xef]),
       off: () => pkt([0x7e, 0x04, 0x04, 0x00, 0x00, 0x00, 0xff, 0x00, 0xef]),
       color: (r, g, b) => pkt([0x7e, 0x07, 0x05, 0x03, r, g, b, 0x10, 0xef]),

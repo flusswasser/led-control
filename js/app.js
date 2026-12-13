@@ -518,7 +518,7 @@
       for (const sg of layout.segs) {
         const s = sg.strip;
         if (s.status !== 'connected') continue;
-        s.frame = FX.sampleStrip(canvasBuf, sg, S.fx.brightness / 100, s.frame);
+        s.frame = FX.sampleStrip(canvasBuf, sg, S.fx.brightness / 100, s.frame, FX.sampleModeOf(S.fx.effect));
         if (now < s.identifyUntil) s.frame.fill(Math.floor((s.identifyUntil - now) / 300) % 2 ? 255 : 0);
         s.link.setFrame(s.frame);
       }

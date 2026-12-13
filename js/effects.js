@@ -231,15 +231,38 @@
     eff.render(ctx);
   }
 
-  /** Sample one strip's colours from the canvas. Returns Uint8Array(n*3). */
-  function sampleStrip(buf, seg, brightness, out) {
+  // Effects that are mostly dark with small bright spots. A single-colour strip shows the
+  // brightest spot of its slice for these, so a comet lights each strip it passes through.
+  // Every other effect is a smooth field: the strip shows the middle of its slice, which
+  // changes continuously. (Taking the brightest spot of a smooth field made the strip jump
+  // whenever a different colour became the brightest.)
+  const SPARSE = new Set(['comet', 'scanner', 'twinkle', 'theater', 'wipe', 'police', 'fire', 'paint']);
+  const sampleModeOf = (effectId) => (SPARSE.has(effectId) ? 'peak' : 'centre');
+
+  /** Sample one strip's colours from the canvas. Returns Uint8Array(n*3).
+   *  mode ('centre' | 'peak') only matters for single-colour strips. */
+  function sampleStrip(buf, seg, brightness, out, mode = 'centre') {
     const s = seg.strip;
     const n = s.profileDef && s.profileDef.addressable ? Math.max(1, s.pixels | 0) : 1;
     if (!out || out.length !== n * 3) out = new Uint8Array(n * 3);
     const k = Math.max(0, Math.min(1, brightness));
+    if (n === 1 && mode !== 'peak') {
+      // whole-strip colour from the middle of the slice: a small triangular window around the
+      // centre, so the colour moves smoothly as the pattern scrolls and stays saturated
+      // (averaging the whole slice washed a rainbow out to white)
+      const mid = seg.start + (seg.span - 1) / 2;
+      const half = Math.max(0.5, seg.span * 0.1);
+      let r = 0, g = 0, b = 0, wsum = 0;
+      for (let x = Math.ceil(mid - half); x <= Math.floor(mid + half); x++) {
+        if (x < seg.start || x >= seg.start + seg.span) continue;
+        const w = 1 - Math.abs(x - mid) / (half + 1);
+        r += buf[x * 3] * w; g += buf[x * 3 + 1] * w; b += buf[x * 3 + 2] * w; wsum += w;
+      }
+      out[0] = Math.round((r / wsum) * k); out[1] = Math.round((g / wsum) * k); out[2] = Math.round((b / wsum) * k);
+      return out;
+    }
     if (n === 1) {
-      // whole-strip colour: take the brightest pixel of the slice, preferring the middle when
-      // they are about equal. Averaging washed a rainbow out to white and hid a comet or scanner.
+      // sparse effects: the brightest pixel of the slice, preferring the middle when about equal
       const mid = seg.start + (seg.span - 1) / 2;
       let best = seg.start, bestScore = -Infinity;
       for (let x = seg.start; x < seg.start + seg.span; x++) {
@@ -261,7 +284,7 @@
     return out;
   }
 
-  const api = { EFFECTS, buildLayout, renderCanvas, sampleStrip, hexToRgb, hsv, rateOf };
+  const api = { EFFECTS, buildLayout, renderCanvas, sampleStrip, sampleModeOf, hexToRgb, hsv, rateOf };
   root.LedEffects = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
